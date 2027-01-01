@@ -23,7 +23,7 @@ from flask import (
 from itsdangerous import BadSignature, SignatureExpired, URLSafeTimedSerializer
 from PIL import Image
 from pypdf import PdfReader
-from werkzeug.security import check_password_hash
+from werkzeug.security import check_password_hash, generate_password_hash
 from werkzeug.utils import secure_filename
 
 from config import Config
@@ -311,10 +311,25 @@ def create_app(config_class=Config) -> Flask:
     # Register database helpers & CLI commands
     init_db_app(app)
 
-    # Initialize database schema and register initial signing key on startup
+    # Initialize database schema, signing key, and optional env-var admin on startup
     with app.app_context():
         init_db()
-        _ensure_initial_signing_key(app, get_db())
+        db_conn = get_db()
+        _ensure_initial_signing_key(app, db_conn)
+        if db_conn.execute("SELECT COUNT(*) FROM admins").fetchone()[0] == 0:
+            env_user = (os.environ.get("ADMIN_USERNAME") or "").strip()
+            env_email = (os.environ.get("ADMIN_EMAIL") or "").strip().lower()
+            env_name = (os.environ.get("ADMIN_FULL_NAME") or "Student Admin").strip()
+            env_pass = os.environ.get("ADMIN_PASSWORD") or ""
+            if env_user and env_email and len(env_pass) >= 8:
+                db_conn.execute(
+                    """
+                    INSERT INTO admins (username, email, password_hash, full_name, role, is_active)
+                    VALUES (?, ?, ?, ?, 'student_admin', 1)
+                    """,
+                    (env_user, env_email, generate_password_hash(env_pass), env_name),
+                )
+                db_conn.commit()
 
     @app.route("/health", methods=["GET"])
     def health_check():
