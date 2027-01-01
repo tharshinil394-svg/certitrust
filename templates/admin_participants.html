@@ -1,0 +1,120 @@
+{% extends "admin_base.html" %}
+
+{% block title %}CertiTrust — Manage Participants{% endblock %}
+{% block page_title %}Manage Participants{% endblock %}
+{% block page_subtitle %}View, search, and update registered hackathon participants.{% endblock %}
+
+{% block content %}
+<div id="participant-notice" class="notice-banner hidden" role="status"></div>
+
+<section class="panel" style="flex:0 0 auto;">
+  <div class="panel-header">
+    <div>
+      <h2>Add Participant</h2>
+      <p class="panel-sub">Register a participant and issue their verified digital certificate.</p>
+    </div>
+  </div>
+  <form id="add-participant-form" class="search-bar">
+    <input type="text" id="new-p-name" placeholder="Full Name" required />
+    <input type="email" id="new-p-email" placeholder="Registered Email" required />
+    <input type="text" id="new-p-team" placeholder="Team Name (optional)" style="min-width:160px;" />
+    <input type="text" id="new-p-type" value="Participation" placeholder="Certificate Type" style="min-width:140px;" required />
+    <button type="submit" class="btn btn-primary btn-sm" id="add-p-btn">Add &amp; Issue Certificate</button>
+  </form>
+</section>
+
+<section class="panel panel-fill">
+  <div class="panel-header records-header">
+    <div>
+      <h2>Participant Records</h2>
+      <p class="panel-sub">Search by participant name, email, team, or Certificate ID.</p>
+    </div>
+
+    <form id="participant-search-form" class="search-bar">
+      <input
+        type="text"
+        id="search-participant-query"
+        placeholder="Search by Name, Email, or Certificate ID"
+        aria-label="Search participants"
+      />
+      <select id="filter-participant-status" aria-label="Filter by certificate status">
+        <option value="all">All Statuses</option>
+        <option value="valid">Valid</option>
+        <option value="revoked">Revoked</option>
+      </select>
+      <button type="submit" class="btn btn-primary btn-sm" id="participant-search-btn">Search</button>
+      <button type="button" class="btn btn-outline btn-sm" id="participant-reset-btn">Reset</button>
+    </form>
+  </div>
+
+  <div class="table-scroll">
+    <table class="records-table">
+      <thead>
+        <tr>
+          <th>Participant Name</th>
+          <th>Email</th>
+          <th>Team</th>
+          <th>Certificate ID</th>
+          <th>Status</th>
+          <th>Actions</th>
+        </tr>
+      </thead>
+      <tbody id="participants-tbody">
+        {% if participants %}
+          {% for p in participants %}
+          <tr>
+            <td>{{ p.participant_name }}</td>
+            <td>{{ p.participant_email }}</td>
+            <td>{{ p.team_name or '—' }}</td>
+            <td class="mono">{{ p.certificate_id }}</td>
+            <td>
+              <span class="status-pill status-{{ p.status }}">
+                {{ p.status | upper }}
+              </span>
+            </td>
+            <td>
+              <div style="display:flex; gap:6px; flex-wrap:wrap;">
+                <button
+                  type="button"
+                  class="btn btn-outline btn-xs edit-participant-btn"
+                  data-cert-id="{{ p.certificate_id }}"
+                  data-name="{{ p.participant_name }}"
+                  data-email="{{ p.participant_email }}"
+                  data-team="{{ p.team_name or '' }}"
+                >
+                  Edit
+                </button>
+                <a
+                  href="{{ url_for('verify_via_qr', certificate_id=p.certificate_id) }}"
+                  class="btn btn-outline btn-xs"
+                  target="_blank"
+                  rel="noopener"
+                >
+                  Verify
+                </a>
+                <button
+                  type="button"
+                  class="btn btn-outline btn-xs toggle-participant-status-btn"
+                  data-cert-id="{{ p.certificate_id }}"
+                  data-current-status="{{ p.status }}"
+                >
+                  {{ 'Revoke' if p.status == 'valid' else 'Restore' }}
+                </button>
+              </div>
+            </td>
+          </tr>
+          {% endfor %}
+        {% else %}
+          <tr>
+            <td colspan="6" class="empty-cell">No participant records found.</td>
+          </tr>
+        {% endif %}
+      </tbody>
+    </table>
+  </div>
+</section>
+{% endblock %}
+
+{% block extra_js %}
+<script src="{{ url_for('static', filename='js/admin_participants.js') }}"></script>
+{% endblock %}

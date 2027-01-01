@@ -1,0 +1,346 @@
+{% extends "admin_base.html" %}
+
+{% block title %}CertiTrust — Generate Certificates{% endblock %}
+{% block page_title %}Generate Certificates{% endblock %}
+{% block page_subtitle %}Upload a certificate template, drag-and-drop dynamic elements, and generate verified certificates.{% endblock %}
+
+{% block extra_css %}
+<link rel="stylesheet" href="{{ url_for('static', filename='css/admin_generate.css') }}" />
+{% endblock %}
+
+{% block content %}
+<div id="gen-feedback" class="notice-banner hidden" role="status"></div>
+
+<!-- Step 1: Certificate Template & Interactive Drag-and-Drop Editor -->
+<section class="panel">
+  <div class="panel-header">
+    <div>
+      <h2>1. Interactive Certificate Layout Editor</h2>
+      <p class="panel-sub">
+        Upload a certificate template (PDF, PNG, or JPG), then drag, resize, and format every dynamic element directly on the certificate.
+      </p>
+    </div>
+    <span class="status-pill status-revoked" id="template-status-pill">
+      No Template Uploaded
+    </span>
+  </div>
+
+  <div class="upload-box" style="margin-bottom: 14px;">
+    <input
+      type="file"
+      id="template-file-input"
+      accept=".pdf,.png,.jpg,.jpeg"
+      class="file-input"
+    />
+    <div class="upload-actions">
+      <button type="button" class="btn btn-primary btn-sm" id="upload-template-btn">
+        Upload Template (PDF / PNG / JPG)
+      </button>
+      <span class="upload-hint" id="template-file-hint">
+        Supports landscape &amp; portrait templates. Original artwork, logos, and signatures are preserved.
+      </span>
+    </div>
+  </div>
+
+  <div id="placement-workspace" class="hidden">
+    <!-- Editor Toolbar -->
+    <div class="editor-toolbar" role="toolbar" aria-label="Certificate Layout Controls">
+      <div class="toolbar-group">
+        <button type="button" class="btn btn-outline btn-xs" id="undo-btn" title="Undo" disabled>Undo</button>
+        <button type="button" class="btn btn-outline btn-xs" id="redo-btn" title="Redo" disabled>Redo</button>
+        <button type="button" class="btn btn-outline btn-xs" id="reset-el-btn" title="Reset selected element">Reset Element</button>
+        <button type="button" class="btn btn-outline btn-xs" id="delete-el-btn" title="Delete selected element">Delete Element</button>
+      </div>
+
+      <div class="toolbar-group">
+        <select id="add-element-type" class="toolbar-select" aria-label="Add dynamic element">
+          <option value="custom_text">Custom Text Field</option>
+          <option value="participant_name">Participant Name</option>
+          <option value="certificate_id">Certificate ID</option>
+          <option value="issue_date">Issue Date</option>
+          <option value="qr_code">QR Code</option>
+        </select>
+        <button type="button" class="btn btn-outline btn-xs" id="add-el-btn">+ Add Element</button>
+      </div>
+
+      <div class="toolbar-group">
+        <button type="button" class="btn btn-outline btn-xs" id="zoom-out-btn">-</button>
+        <span class="zoom-label" id="zoom-label">100%</span>
+        <button type="button" class="btn btn-outline btn-xs" id="zoom-in-btn">+</button>
+        <label class="toolbar-check"><input type="checkbox" id="toggle-grid" checked /> Grid</label>
+        <label class="toolbar-check"><input type="checkbox" id="toggle-guides" checked /> Guides</label>
+      </div>
+
+      <div class="toolbar-group">
+        <button type="button" class="btn btn-outline btn-xs" id="magic-eraser-toggle-btn" title="Manual brush to erase unwanted text">Magic Eraser</button>
+        <button type="button" class="btn btn-outline btn-xs" id="restore-layout-btn">Restore Saved</button>
+        <button type="button" class="btn btn-primary btn-xs" id="save-placement-btn">Save Layout</button>
+        <a
+          href="{{ url_for('admin_preview_template_pdf') }}"
+          target="_blank"
+          rel="noopener"
+          class="btn btn-outline btn-xs"
+          id="preview-pdf-link"
+        >
+          Preview Certificate
+        </a>
+      </div>
+    </div>
+
+    <!-- Magic Eraser Controls (shown when Magic Eraser is active or cleaned template exists) -->
+    <div id="magic-eraser-bar" class="eraser-bar hidden" role="region" aria-label="Magic Eraser Controls">
+      <div class="toolbar-group">
+        <strong style="font-size:0.82rem;color:var(--navy);">Magic Eraser:</strong>
+        <label class="toolbar-check" for="eraser-brush-size">
+          Brush
+          <input type="range" id="eraser-brush-size" min="8" max="80" value="28" />
+          <span id="eraser-brush-label">28px</span>
+        </label>
+        <button type="button" class="btn btn-outline btn-xs" id="eraser-undo-btn" disabled>Undo Stroke</button>
+        <button type="button" class="btn btn-outline btn-xs" id="eraser-redo-btn" disabled>Redo Stroke</button>
+        <button type="button" class="btn btn-outline btn-xs" id="eraser-clear-btn">Clear Selection</button>
+        <button type="button" class="btn btn-primary btn-xs" id="eraser-apply-btn">Apply Eraser</button>
+      </div>
+      <div class="toolbar-group">
+        <button type="button" class="btn btn-outline btn-xs hidden" id="eraser-toggle-version-btn">Preview Original</button>
+        <button type="button" class="btn btn-outline btn-xs hidden" id="eraser-restore-original-btn">Restore Original</button>
+      </div>
+    </div>
+
+    <!-- Main Editor Split: Interactive Canvas + Right Properties Panel -->
+    <div class="editor-split">
+      <div class="canvas-viewport" id="canvas-viewport">
+        <div class="canvas-zoom-wrap" id="canvas-zoom-wrap">
+          <div class="preview-stage" id="preview-stage">
+            <img id="preview-img" class="preview-bg hidden" alt="Certificate Template Background" />
+            <iframe id="preview-pdf-frame" class="preview-bg hidden" title="PDF Certificate Template Background"></iframe>
+            <div id="editor-grid" class="editor-grid"></div>
+            <div id="guide-v" class="guide-line guide-v hidden"></div>
+            <div id="guide-h" class="guide-line guide-h hidden"></div>
+            <div id="elements-layer" class="elements-layer"></div>
+            <canvas id="eraser-canvas" class="eraser-canvas hidden"></canvas>
+          </div>
+        </div>
+        <p class="upload-hint" id="preview-dims-label" style="margin: 6px 0 0;"></p>
+      </div>
+
+      <!-- Right-Side Properties Panel -->
+      <aside class="properties-panel" aria-label="Selected Element Properties">
+        <h3 id="prop-panel-title">Properties</h3>
+        <p class="panel-sub" id="prop-panel-sub">Click an element on the certificate to move, resize, or format it.</p>
+
+        <div id="prop-fields" class="hidden">
+          <div class="ctrl-group" style="margin-bottom: 10px;">
+            <label for="tpl-sample-name">Preview Text (Participant Name)</label>
+            <input type="text" id="tpl-sample-name" value="Participant Name" placeholder="Preview text" />
+          </div>
+
+          <div class="controls-two-col">
+            <div class="ctrl-group">
+              <label for="prop-x">X Position (pt)</label>
+              <input type="number" id="prop-x" step="1" />
+            </div>
+            <div class="ctrl-group">
+              <label for="prop-y">Y Position (pt)</label>
+              <input type="number" id="prop-y" step="1" />
+            </div>
+            <div class="ctrl-group">
+              <label for="prop-w">Width (pt)</label>
+              <input type="number" id="prop-w" step="1" min="16" />
+            </div>
+            <div class="ctrl-group">
+              <label for="prop-h">Height (pt)</label>
+              <input type="number" id="prop-h" step="1" min="14" />
+            </div>
+          </div>
+
+          <div id="text-only-props">
+            <div class="ctrl-group hidden" id="custom-text-wrap" style="margin-top: 10px;">
+              <label for="prop-text-template">Text Template</label>
+              <input type="text" id="prop-text-template" placeholder="e.g., {{category}} — {{event_name}}" />
+            </div>
+
+            <div class="controls-two-col" style="margin-top: 10px;">
+              <div class="ctrl-group">
+                <label for="prop-font">Font Family</label>
+                <select id="prop-font">
+                  <option value="Helvetica">Helvetica</option>
+                  <option value="Times-Roman">Times Roman</option>
+                  <option value="Courier">Courier</option>
+                </select>
+              </div>
+              <div class="ctrl-group">
+                <label for="prop-size">Font Size (pt)</label>
+                <input type="number" id="prop-size" step="1" min="6" max="120" />
+              </div>
+              <div class="ctrl-group">
+                <label for="prop-weight">Font Weight</label>
+                <select id="prop-weight">
+                  <option value="bold">Bold</option>
+                  <option value="normal">Normal</option>
+                </select>
+              </div>
+              <div class="ctrl-group">
+                <label for="prop-color">Font Colour</label>
+                <input type="color" id="prop-color" value="#0F2942" />
+              </div>
+              <div class="ctrl-group">
+                <label for="prop-align">Text Alignment</label>
+                <select id="prop-align">
+                  <option value="left">Left</option>
+                  <option value="center">Center</option>
+                  <option value="right">Right</option>
+                </select>
+              </div>
+            </div>
+
+            <label class="checkbox-row">
+              <input type="checkbox" id="prop-shrink" />
+              <span>Auto-shrink long text to fit box</span>
+            </label>
+          </div>
+        </div>
+      </aside>
+    </div>
+  </div>
+</section>
+
+<!-- Step 2: Upload Participants & Template -->
+<section class="panel">
+  <div class="panel-header">
+    <div>
+      <h2>2. Upload Participant List</h2>
+      <p class="panel-sub">
+        Upload an Excel (<code>.xlsx</code>) or CSV (<code>.csv</code>) file with columns:
+        <strong>Participant Name</strong>, <strong>Email Address</strong>, and <strong>Certificate Type</strong> (supports up to 400+ participants).
+      </p>
+    </div>
+    <a
+      href="{{ url_for('download_sample_template') }}"
+      class="btn btn-outline btn-sm"
+      id="download-template-btn"
+    >
+      Download Sample Excel Template
+    </a>
+  </div>
+
+  <div class="upload-box">
+    <input
+      type="file"
+      id="participant-file-input"
+      accept=".xlsx,.csv"
+      class="file-input"
+    />
+    <div class="upload-actions">
+      <button type="button" class="btn btn-primary" id="upload-file-btn">
+        Upload Excel or CSV
+      </button>
+      <span class="upload-hint" id="selected-file-name">
+        Accepted formats: .xlsx, .csv (Max 5 MB)
+      </span>
+    </div>
+  </div>
+
+  <div class="upload-stats-grid hidden" id="upload-summary">
+    <div class="mini-stat">
+      <span class="mini-label">Uploaded Participants</span>
+      <strong id="count-total">0</strong>
+    </div>
+    <div class="mini-stat mini-valid">
+      <span class="mini-label">Valid Records</span>
+      <strong id="count-valid">0</strong>
+    </div>
+    <div class="mini-stat mini-invalid">
+      <span class="mini-label">Invalid Records</span>
+      <strong id="count-invalid">0</strong>
+    </div>
+  </div>
+</section>
+
+<!-- Step 3: Preview & Correct Errors -->
+<section class="panel hidden" id="preview-section">
+  <div class="panel-header">
+    <div>
+      <h2>3. Preview &amp; Validate Records</h2>
+      <p class="panel-sub">
+        Review uploaded records below. Correct any missing fields or duplicate emails directly before generating certificates.
+      </p>
+    </div>
+    <button type="button" class="btn btn-primary" id="generate-batch-btn" disabled>
+      Generate Certificates
+    </button>
+  </div>
+
+  <div class="table-wrap preview-table-wrap">
+    <table class="records-table">
+      <thead>
+        <tr>
+          <th>#</th>
+          <th>Participant Name</th>
+          <th>Email Address</th>
+          <th>Certificate Type</th>
+          <th>Validation</th>
+          <th>Action</th>
+        </tr>
+      </thead>
+      <tbody id="preview-tbody"></tbody>
+    </table>
+  </div>
+</section>
+
+<!-- Step 4: Generation Progress & Bulk Download -->
+<section class="panel hidden" id="results-section">
+  <div class="panel-header">
+    <div>
+      <h2>4. Generation Progress &amp; Downloads</h2>
+      <p class="panel-sub">
+        Each certificate is digitally signed on the server and embedded with a unique verification QR code.
+      </p>
+    </div>
+    <a href="#" class="btn btn-primary hidden" id="download-zip-btn">
+      Download All as ZIP
+    </a>
+  </div>
+
+  <div class="progress-track">
+    <div class="progress-fill" id="gen-progress-bar" style="width: 0%;"></div>
+  </div>
+
+  <div class="upload-stats-grid" style="margin-bottom: 16px;">
+    <div class="mini-stat mini-valid">
+      <span class="mini-label">Successful Certificates</span>
+      <strong id="gen-success-count">0</strong>
+    </div>
+    <div class="mini-stat mini-invalid">
+      <span class="mini-label">Failed Certificates</span>
+      <strong id="gen-fail-count">0</strong>
+    </div>
+    <div class="mini-stat">
+      <span class="mini-label">Progress</span>
+      <strong id="gen-progress-text">0%</strong>
+    </div>
+  </div>
+
+  <div class="table-wrap preview-table-wrap">
+    <table class="records-table">
+      <thead>
+        <tr>
+          <th>Certificate ID</th>
+          <th>Participant Name</th>
+          <th>Email Address</th>
+          <th>Certificate Type</th>
+          <th>Downloads &amp; Verification</th>
+        </tr>
+      </thead>
+      <tbody id="generated-tbody"></tbody>
+    </table>
+  </div>
+</section>
+{% endblock %}
+
+{% block extra_js %}
+<script>
+  window.CERTITRUST_ACTIVE_TEMPLATE = {{ active_template | tojson | safe }};
+</script>
+<script src="{{ url_for('static', filename='js/admin_generate.js') }}"></script>
+{% endblock %}

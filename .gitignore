@@ -1,0 +1,31 @@
+# Python
+__pycache__/
+*.py[cod]
+*$py.class
+*.egg-info/
+.venv/
+venv/
+env/
+
+# Environment variables
+.env
+
+# Flask instance, SQLite database, backups & uploaded templates
+instance/
+*.db
+*.sqlite
+*.sqlite3
+
+# Test & tool caches
+.pytest_cache/
+.hypothesis/
+
+# Cryptographic private keys (NEVER commit private keys)
+keys/*.pem
+keys/*.key
+!keys/.gitkeep
+
+# Generated certificates
+generated_certificates/*.pdf
+generated_certificates/*.png
+!generated_certificates/.gitkeep

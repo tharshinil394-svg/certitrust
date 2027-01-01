@@ -1,0 +1,64 @@
+<!DOCTYPE html>
+<html lang="en">
+<head>
+  <meta charset="UTF-8" />
+  <meta name="viewport" content="width=device-width, initial-scale=1.0" />
+  <title>CertiTrust — Multi-Factor Authentication</title>
+  <link rel="stylesheet" href="{{ url_for('static', filename='css/admin_login.css') }}" />
+</head>
+<body>
+  <header class="login-header">
+    <div class="header-inner">
+      <a href="{{ url_for('portal_home') }}" class="brand">
+        <svg width="34" height="34" viewBox="0 0 36 36" fill="none" xmlns="http://www.w3.org/2000/svg" aria-hidden="true">
+          <rect width="36" height="36" rx="8" fill="#1E3A5F" />
+          <path d="M18 7L27 11V17.5C27 22.8 23.15 27.6 18 29C12.85 27.6 9 22.8 9 17.5V11L18 7Z" stroke="#38BDF8" stroke-width="2" fill="none" />
+          <path d="M14 18L16.8 20.8L22.5 15" stroke="#FFFFFF" stroke-width="2.2" stroke-linecap="round" stroke-linejoin="round" />
+        </svg>
+        <div>
+          <span class="brand-name">CertiTrust</span>
+          <span class="brand-tagline">Your Achievement. Our Digital Trust.</span>
+        </div>
+      </a>
+      <a href="{{ url_for('admin_login') }}" class="back-link">Back to Login</a>
+    </div>
+  </header>
+
+  <main class="login-main">
+    <section class="login-card" aria-labelledby="mfa-heading">
+      <div class="login-card-header">
+        <span class="pill-badge">2-Step Verification</span>
+        <h1 id="mfa-heading">Enter Authenticator Code</h1>
+        <p>Enter the 6-digit code from your authenticator app to complete sign-in.</p>
+      </div>
+
+      {% if error %}
+      <div class="alert alert-error" role="alert">{{ error }}</div>
+      {% endif %}
+
+      <form method="POST" action="{{ url_for('admin_mfa') }}" novalidate>
+        <input type="hidden" name="csrf_token" value="{{ csrf_token }}" />
+        <div class="form-group">
+          <label for="totp_code">6-Digit Authentication Code</label>
+          <input
+            type="text"
+            id="totp_code"
+            name="totp_code"
+            inputmode="numeric"
+            pattern="[0-9]{6}"
+            maxlength="6"
+            placeholder="000000"
+            autocomplete="one-time-code"
+            required
+          />
+        </div>
+        <button type="submit" class="btn-login" id="mfa-submit-btn">Verify &amp; Continue</button>
+      </form>
+    </section>
+  </main>
+
+  <footer class="login-footer">
+    <span>&copy; 2027 CertiTrust. All rights reserved.</span>
+  </footer>
+</body>
+</html>

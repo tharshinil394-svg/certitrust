@@ -1,0 +1,101 @@
+{% extends "admin_base.html" %}
+
+{% block title %}CertiTrust — Manage Certificates{% endblock %}
+{% block page_title %}Manage Certificates{% endblock %}
+{% block page_subtitle %}Search, download, or revoke issued certificates.{% endblock %}
+
+{% block content %}
+<div id="cert-notice" class="notice-banner hidden" role="status"></div>
+
+<section class="panel panel-fill">
+  <div class="panel-header records-header">
+    <div>
+      <h2>All Certificates</h2>
+      <p class="panel-sub">Search by participant name, Certificate ID, or registered email.</p>
+    </div>
+
+    <form id="cert-search-form" class="search-bar">
+      <input
+        type="text"
+        id="search-cert-query"
+        placeholder="Search by Name, Certificate ID, or Email"
+        aria-label="Search certificates"
+      />
+      <select id="filter-status" aria-label="Filter by status">
+        <option value="all">All Statuses</option>
+        <option value="valid">Valid</option>
+        <option value="revoked">Revoked</option>
+      </select>
+      <button type="submit" class="btn btn-primary btn-sm" id="search-btn">Search</button>
+      <button type="button" class="btn btn-outline btn-sm" id="reset-search-btn">Reset</button>
+    </form>
+  </div>
+
+  <div class="table-scroll">
+    <table class="records-table">
+      <thead>
+        <tr>
+          <th>Certificate ID</th>
+          <th>Participant Name</th>
+          <th>Email</th>
+          <th>Certificate Type</th>
+          <th>Issue Date</th>
+          <th>Status</th>
+          <th>Actions</th>
+        </tr>
+      </thead>
+      <tbody id="certificates-tbody">
+        {% if certificates %}
+          {% for cert in certificates %}
+          <tr>
+            <td class="mono">{{ cert.certificate_id }}</td>
+            <td>{{ cert.participant_name }}</td>
+            <td>{{ cert.participant_email }}</td>
+            <td>{{ cert.category }}</td>
+            <td>{{ cert.issue_date }}</td>
+            <td>
+              <span class="status-pill status-{{ cert.status }}">
+                {{ cert.status | upper }}
+              </span>
+            </td>
+            <td>
+              <div style="display:flex; gap:6px; flex-wrap:wrap;">
+                <a
+                  href="{{ url_for('admin_download_certificate', certificate_id=cert.certificate_id) }}"
+                  class="btn btn-outline btn-xs"
+                >
+                  PDF
+                </a>
+                <button
+                  type="button"
+                  class="btn btn-outline btn-xs toggle-status-btn"
+                  data-cert-id="{{ cert.certificate_id }}"
+                  data-current-status="{{ cert.status }}"
+                >
+                  {{ 'Revoke' if cert.status == 'valid' else 'Restore' }}
+                </button>
+                <button
+                  type="button"
+                  class="btn btn-outline btn-xs reissue-cert-btn"
+                  data-cert-id="{{ cert.certificate_id }}"
+                >
+                  Reissue
+                </button>
+              </div>
+            </td>
+          </tr>
+          {% endfor %}
+        {% else %}
+          <tr>
+            <td colspan="7" class="empty-cell">No certificate records found.</td>
+          </tr>
+        {% endif %}
+      </tbody>
+    </table>
+  </div>
+</section>
+{% endblock %}
+
+{% block extra_js %}
+<script src="{{ url_for('static', filename='js/admin_certificates.js') }}"></script>
+{% endblock %}

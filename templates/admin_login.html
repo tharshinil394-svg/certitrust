@@ -1,0 +1,99 @@
+<!DOCTYPE html>
+<html lang="en">
+<head>
+  <meta charset="UTF-8" />
+  <meta name="viewport" content="width=device-width, initial-scale=1.0" />
+  <title>CertiTrust — Admin Login</title>
+  <link rel="stylesheet" href="{{ url_for('static', filename='css/admin_login.css') }}" />
+</head>
+<body>
+  <header class="login-header">
+    <div class="header-inner">
+      <a href="{{ url_for('portal_home') }}" class="brand">
+        <svg width="34" height="34" viewBox="0 0 36 36" fill="none" xmlns="http://www.w3.org/2000/svg" aria-hidden="true">
+          <rect width="36" height="36" rx="8" fill="#1E3A5F" />
+          <path d="M18 7L27 11V17.5C27 22.8 23.15 27.6 18 29C12.85 27.6 9 22.8 9 17.5V11L18 7Z" stroke="#38BDF8" stroke-width="2" fill="none" />
+          <path d="M14 18L16.8 20.8L22.5 15" stroke="#FFFFFF" stroke-width="2.2" stroke-linecap="round" stroke-linejoin="round" />
+        </svg>
+        <div>
+          <span class="brand-name">CertiTrust</span>
+          <span class="brand-tagline">Your Achievement. Our Digital Trust.</span>
+        </div>
+      </a>
+      <a href="{{ url_for('portal_home') }}" class="back-link">Participant Portal</a>
+    </div>
+  </header>
+
+  <main class="login-main">
+    <section class="login-card" aria-labelledby="login-heading">
+      <div class="login-card-header">
+        <span class="pill-badge">Authorized Access Only</span>
+        <h1 id="login-heading">Admin Login</h1>
+        <p>Sign in to manage hackathon certificates and verification records.</p>
+      </div>
+
+      {% if error %}
+      <div class="alert alert-error" role="alert" id="server-error">
+        {{ error }}
+      </div>
+      {% endif %}
+
+      <div class="alert alert-error hidden" role="alert" id="client-error"></div>
+
+      <form id="admin-login-form" method="POST" action="{{ url_for('admin_login') }}" novalidate>
+        <input type="hidden" name="csrf_token" value="{{ csrf_token }}" />
+
+        <div class="form-group">
+          <label for="identifier">Username or Email</label>
+          <input
+            type="text"
+            id="identifier"
+            name="identifier"
+            value="{{ identifier or '' }}"
+            placeholder="Enter your username or email"
+            autocomplete="username"
+            required
+          />
+        </div>
+
+        <div class="form-group">
+          <label for="password">Password</label>
+          <div class="password-wrapper">
+            <input
+              type="password"
+              id="password"
+              name="password"
+              placeholder="Enter your password"
+              autocomplete="current-password"
+              required
+            />
+            <button
+              type="button"
+              id="toggle-password-btn"
+              class="toggle-password"
+              aria-label="Show password"
+              aria-pressed="false"
+            >
+              Show
+            </button>
+          </div>
+        </div>
+
+        <button type="submit" class="btn-login" id="login-submit-btn">
+          Login
+        </button>
+      </form>
+
+      <div class="login-footer-note">
+        Protected by session-based authentication and Werkzeug password hashing.
+      </div>
+    </section>
+  </main>
+
+  <footer class="login-footer">
+    <span>&copy; 2027 CertiTrust. All rights reserved.</span>
+  </footer>
+
+  <script src="{{ url_for('static', filename='js/admin_login.js') }}"></script>
+</body>
+</html>

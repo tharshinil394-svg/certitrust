@@ -1,0 +1,159 @@
+{% extends "admin_base.html" %}
+
+{% block title %}CertiTrust — Security & Audit{% endblock %}
+{% block page_title %}Security &amp; Audit{% endblock %}
+{% block page_subtitle %}Manage admin MFA, signing keys, security alerts, and tamper-evident audit logs.{% endblock %}
+
+{% block content %}
+<div id="security-notice" class="notice-banner hidden" role="status"></div>
+
+<section class="two-col-panels" style="flex:0 0 auto;">
+  <!-- MFA Management -->
+  <div class="panel">
+    <div class="panel-header">
+      <div>
+        <h2>Admin Multi-Factor Authentication (MFA)</h2>
+        <p class="panel-sub">Protect student administrator login with a 6-digit TOTP authenticator app.</p>
+      </div>
+      <span class="status-pill {{ 'status-valid' if mfa_enabled else 'status-revoked' }}" id="mfa-status-pill">
+        {{ 'ENABLED' if mfa_enabled else 'DISABLED' }}
+      </span>
+    </div>
+
+    {% if not mfa_enabled %}
+    <div id="mfa-disabled-controls">
+      <button type="button" class="btn btn-primary btn-sm" id="start-mfa-setup-btn">
+        Enable MFA
+      </button>
+      <div id="mfa-setup-box" class="hidden" style="margin-top:14px;">
+        <p class="panel-sub">Scan this QR code in your authenticator app, then enter the 6-digit code:</p>
+        <img id="mfa-qr-img" src="" alt="MFA QR Code" style="width:150px;height:150px;border:1px solid #cbd5e1;border-radius:6px;margin:8px 0;" />
+        <p class="panel-sub">Manual key: <code id="mfa-secret-text"></code></p>
+        <div class="search-bar" style="margin-top:8px;">
+          <input type="text" id="mfa-enable-code" maxlength="6" placeholder="6-digit code" />
+          <button type="button" class="btn btn-primary btn-sm" id="confirm-mfa-enable-btn">Verify &amp; Enable</button>
+        </div>
+      </div>
+    </div>
+    {% else %}
+    <div id="mfa-enabled-controls">
+      <div class="search-bar">
+        <input type="text" id="mfa-disable-code" maxlength="6" placeholder="Enter 6-digit code to disable" />
+        <button type="button" class="btn btn-outline btn-sm" id="disable-mfa-btn">Disable MFA</button>
+      </div>
+    </div>
+    {% endif %}
+  </div>
+
+  <!-- Audit Log Integrity & Security Alerts -->
+  <div class="panel">
+    <div class="panel-header">
+      <div>
+        <h2>Audit Chain &amp; Security Alerts</h2>
+        <p class="panel-sub">SHA-256 chained audit trail ({{ chain_status.total_entries }} entries).</p>
+      </div>
+      <span class="status-pill {{ 'status-valid' if chain_status.intact else 'status-revoked' }}" id="audit-chain-pill">
+        {{ 'INTACT' if chain_status.intact else 'TAMPERED' }}
+      </span>
+    </div>
+
+    {% if security_alerts %}
+    <ul style="margin:0; padding-left:18px; font-size:0.86rem; color:#991b1b;">
+      {% for al in security_alerts %}
+      <li><strong>{{ al.action }}</strong> ({{ al.created_at }}) — {{ al.details }}</li>
+      {% endfor %}
+    </ul>
+    {% else %}
+    <p class="panel-sub">No suspicious login or bulk-generation alerts detected.</p>
+    {% endif %}
+  </div>
+</section>
+
+<!-- Signing Key Lifecycle -->
+<section class="panel">
+  <div class="panel-header">
+    <div>
+      <h2>Project Signing Keys (Server-Side Only)</h2>
+      <p class="panel-sub">Private keys never leave the server. Rotate keys periodically or revoke compromised keys.</p>
+    </div>
+    <button type="button" class="btn btn-primary btn-sm" id="rotate-key-btn">
+      Rotate Signing Key
+    </button>
+  </div>
+
+  <div class="table-wrap">
+    <table class="records-table">
+      <thead>
+        <tr>
+          <th>Key ID</th>
+          <th>Status</th>
+          <th>Created</th>
+          <th>Rotated / Revoked</th>
+          <th>Action</th>
+        </tr>
+      </thead>
+      <tbody id="keys-tbody">
+        {% for k in signing_keys %}
+        <tr>
+          <td class="mono">{{ k.key_id }}</td>
+          <td><span class="status-pill status-{{ 'valid' if k.status == 'active' else 'revoked' }}">{{ k.status | upper }}</span></td>
+          <td>{{ k.created_at }}</td>
+          <td>{{ k.revoked_at or k.rotated_at or '—' }}</td>
+          <td>
+            {% if k.status != 'revoked' %}
+            <button type="button" class="btn btn-outline btn-xs revoke-key-btn" data-key-id="{{ k.key_id }}">
+              Revoke Key
+            </button>
+            {% else %}
+            <span class="panel-sub">Revoked</span>
+            {% endif %}
+          </td>
+        </tr>
+        {% endfor %}
+      </tbody>
+    </table>
+  </div>
+</section>
+
+<!-- Immutable Audit Log Viewer -->
+<section class="panel panel-fill">
+  <div class="panel-header">
+    <div>
+      <h2>Immutable Audit Log</h2>
+      <p class="panel-sub">Records every sensitive student-admin action with actor and timestamp.</p>
+    </div>
+  </div>
+  <div class="table-scroll">
+    <table class="records-table">
+      <thead>
+        <tr>
+          <th>ID</th>
+          <th>Actor</th>
+          <th>Action</th>
+          <th>Target</th>
+          <th>Details</th>
+          <th>IP</th>
+          <th>Timestamp</th>
+        </tr>
+      </thead>
+      <tbody>
+        {% for l in audit_logs %}
+        <tr>
+          <td>{{ l.id }}</td>
+          <td>{{ l.actor }}</td>
+          <td class="mono">{{ l.action }}</td>
+          <td class="mono">{{ l.target_id or '—' }}</td>
+          <td>{{ l.details or '—' }}</td>
+          <td class="mono">{{ l.ip_address or '—' }}</td>
+          <td>{{ l.created_at }}</td>
+        </tr>
+        {% endfor %}
+      </tbody>
+    </table>
+  </div>
+</section>
+{% endblock %}
+
+{% block extra_js %}
+<script src="{{ url_for('static', filename='js/admin_security.js') }}"></script>
+{% endblock %}

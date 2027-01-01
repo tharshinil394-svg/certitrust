@@ -1,0 +1,87 @@
+{% extends "admin_base.html" %}
+
+{% block title %}CertiTrust — Downloaded by Participants{% endblock %}
+{% block page_title %}Downloaded by Participants{% endblock %}
+{% block page_subtitle %}Participants who have downloaded their certificate from the public portal.{% endblock %}
+
+{% block content %}
+<section class="panel panel-fill">
+  <div class="panel-header records-header">
+    <div>
+      <h2>Download Records</h2>
+      <p class="panel-sub">Tracks verified participant certificate downloads and download counts.</p>
+    </div>
+
+    <form id="downloads-search-form" class="search-bar">
+      <input
+        type="text"
+        id="search-downloads-query"
+        placeholder="Search by Name, Email, or Certificate ID"
+        aria-label="Search downloaded certificates"
+      />
+      <button type="submit" class="btn btn-primary btn-sm" id="downloads-search-btn">Search</button>
+      <button type="button" class="btn btn-outline btn-sm" id="downloads-reset-btn">Reset</button>
+    </form>
+  </div>
+
+  <div class="table-scroll">
+    <table class="records-table">
+      <thead>
+        <tr>
+          <th>Participant Name</th>
+          <th>Email</th>
+          <th>Certificate ID</th>
+          <th>Downloads</th>
+          <th>Last Downloaded</th>
+          <th>Status</th>
+          <th>Actions</th>
+        </tr>
+      </thead>
+      <tbody id="downloads-tbody">
+        {% if downloaded_certificates %}
+          {% for d in downloaded_certificates %}
+          <tr>
+            <td>{{ d.participant_name }}</td>
+            <td>{{ d.participant_email }}</td>
+            <td class="mono">{{ d.certificate_id }}</td>
+            <td>{{ d.download_count }}</td>
+            <td>{{ d.last_downloaded_at }}</td>
+            <td>
+              <span class="status-pill status-{{ d.status }}">
+                {{ d.status | upper }}
+              </span>
+            </td>
+            <td>
+              <div style="display:flex; gap:6px; flex-wrap:wrap;">
+                <a
+                  href="{{ url_for('admin_download_certificate', certificate_id=d.certificate_id) }}"
+                  class="btn btn-outline btn-xs"
+                >
+                  PDF
+                </a>
+                <a
+                  href="{{ url_for('verify_via_qr', certificate_id=d.certificate_id) }}"
+                  class="btn btn-outline btn-xs"
+                  target="_blank"
+                  rel="noopener"
+                >
+                  Verify
+                </a>
+              </div>
+            </td>
+          </tr>
+          {% endfor %}
+        {% else %}
+          <tr>
+            <td colspan="7" class="empty-cell">No participant downloads recorded yet.</td>
+          </tr>
+        {% endif %}
+      </tbody>
+    </table>
+  </div>
+</section>
+{% endblock %}
+
+{% block extra_js %}
+<script src="{{ url_for('static', filename='js/admin_downloads.js') }}"></script>
+{% endblock %}

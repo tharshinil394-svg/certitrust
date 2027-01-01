@@ -1,0 +1,165 @@
+<!DOCTYPE html>
+<html lang="en">
+<head>
+  <meta charset="UTF-8" />
+  <meta name="viewport" content="width=device-width, initial-scale=1.0" />
+  <title>{% block title %}CertiTrust — Admin{% endblock %}</title>
+  <link rel="stylesheet" href="{{ url_for('static', filename='css/admin.css') }}" />
+  {% block extra_css %}{% endblock %}
+</head>
+<body>
+  <div class="admin-layout">
+    <!-- Fixed Sidebar Navigation -->
+    <aside class="sidebar" id="admin-sidebar">
+      <div class="sidebar-brand">
+        <div class="brand-logo">
+          <svg width="32" height="32" viewBox="0 0 36 36" fill="none" xmlns="http://www.w3.org/2000/svg" aria-hidden="true">
+            <rect width="36" height="36" rx="8" fill="#1E3A5F" />
+            <path d="M18 7L27 11V17.5C27 22.8 23.15 27.6 18 29C12.85 27.6 9 22.8 9 17.5V11L18 7Z" stroke="#38BDF8" stroke-width="2" fill="none" />
+            <path d="M14 18L16.8 20.8L22.5 15" stroke="#FFFFFF" stroke-width="2.2" stroke-linecap="round" stroke-linejoin="round" />
+          </svg>
+        </div>
+        <div>
+          <div class="brand-title">CertiTrust</div>
+          <div class="brand-sub">Admin Console</div>
+        </div>
+      </div>
+
+      <nav class="sidebar-nav" aria-label="Admin Navigation">
+        <a
+          href="{{ url_for('admin_dashboard') }}"
+          class="sidebar-link {% if active_page == 'dashboard' %}active{% endif %}"
+        >
+          <svg class="nav-icon" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" aria-hidden="true">
+            <rect x="3" y="3" width="7" height="7" rx="1" />
+            <rect x="14" y="3" width="7" height="7" rx="1" />
+            <rect x="3" y="14" width="7" height="7" rx="1" />
+            <rect x="14" y="14" width="7" height="7" rx="1" />
+          </svg>
+          <span>Dashboard</span>
+        </a>
+
+        <a
+          href="{{ url_for('admin_generate') }}"
+          class="sidebar-link {% if active_page == 'generate' %}active{% endif %}"
+        >
+          <svg class="nav-icon" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" aria-hidden="true">
+            <path d="M14 2H6a2 2 0 0 0-2 2v16a2 2 0 0 0 2 2h12a2 2 0 0 0 2-2V8z" />
+            <polyline points="14 2 14 8 20 8" />
+            <line x1="12" y1="18" x2="12" y2="12" />
+            <line x1="9" y1="15" x2="15" y2="15" />
+          </svg>
+          <span>Generate Certificates</span>
+        </a>
+
+        <a
+          href="{{ url_for('admin_certificates_page') }}"
+          class="sidebar-link {% if active_page == 'certificates' %}active{% endif %}"
+        >
+          <svg class="nav-icon" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" aria-hidden="true">
+            <path d="M9 11l3 3L22 4" />
+            <path d="M21 12v7a2 2 0 0 1-2 2H5a2 2 0 0 1-2-2V5a2 2 0 0 1 2-2h11" />
+          </svg>
+          <span>Manage Certificates</span>
+        </a>
+
+        <a
+          href="{{ url_for('admin_participants_page') }}"
+          class="sidebar-link {% if active_page == 'participants' %}active{% endif %}"
+        >
+          <svg class="nav-icon" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" aria-hidden="true">
+            <path d="M17 21v-2a4 4 0 0 0-4-4H5a4 4 0 0 0-4 4v2" />
+            <circle cx="9" cy="7" r="4" />
+            <path d="M23 21v-2a4 4 0 0 0-3-3.87" />
+            <path d="M16 3.13a4 4 0 0 1 0 7.75" />
+          </svg>
+          <span>View Participants</span>
+        </a>
+
+        <a
+          href="{{ url_for('admin_downloads_page') }}"
+          class="sidebar-link {% if active_page == 'downloads' %}active{% endif %}"
+        >
+          <svg class="nav-icon" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" aria-hidden="true">
+            <path d="M21 15v4a2 2 0 0 1-2 2H5a2 2 0 0 1-2-2v-4" />
+            <polyline points="7 10 12 15 17 10" />
+            <line x1="12" y1="15" x2="12" y2="3" />
+          </svg>
+          <span>Downloaded by Participants</span>
+        </a>
+
+        <a
+          href="{{ url_for('admin_security_page') }}"
+          class="sidebar-link {% if active_page == 'security' %}active{% endif %}"
+        >
+          <svg class="nav-icon" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" aria-hidden="true">
+            <path d="M12 22s8-4 8-10V5l-8-3-8 3v7c0 6 8 10 8 10z" />
+          </svg>
+          <span>Security &amp; Audit</span>
+        </a>
+      </nav>
+
+      <div class="sidebar-footer">
+        <form action="{{ url_for('admin_logout') }}" method="POST">
+          <input type="hidden" name="csrf_token" value="{{ csrf_token }}" />
+          <button type="submit" class="btn-logout" id="sidebar-logout-btn">
+            <svg class="nav-icon" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" aria-hidden="true">
+              <path d="M9 21H5a2 2 0 0 1-2-2V5a2 2 0 0 1 2-2h4" />
+              <polyline points="16 17 21 12 16 7" />
+              <line x1="21" y1="12" x2="9" y2="12" />
+            </svg>
+            <span>Logout</span>
+          </button>
+        </form>
+      </div>
+    </aside>
+
+    <!-- Main Workspace -->
+    <div class="main-wrapper">
+      <header class="topbar">
+        <div class="topbar-left">
+          <button class="sidebar-toggle" id="sidebar-toggle" aria-label="Toggle sidebar">
+            <span></span><span></span><span></span>
+          </button>
+          <div class="topbar-brand-badge">
+            <span class="topbar-site-name">CertiTrust</span>
+            <span class="topbar-divider">/</span>
+            <h1>{% block page_title %}Admin Dashboard{% endblock %}</h1>
+          </div>
+          <p class="topbar-sub">{% block page_subtitle %}{{ event_name }}{% endblock %}</p>
+        </div>
+
+        <div class="topbar-right">
+          <div class="admin-chip" aria-label="Logged in administrator">
+            <span class="admin-chip-name">{{ admin.full_name }}</span>
+            <span class="admin-chip-user">@{{ admin.username }}</span>
+          </div>
+          <a href="{{ url_for('portal_home') }}" class="btn btn-outline btn-sm" target="_blank" rel="noopener">
+            Public Portal
+          </a>
+          <form action="{{ url_for('admin_logout') }}" method="POST">
+            <input type="hidden" name="csrf_token" value="{{ csrf_token }}" />
+            <button type="submit" class="btn btn-navy btn-sm" id="logout-btn">Logout</button>
+          </form>
+        </div>
+      </header>
+
+      <main class="dashboard-content">
+        {% block content %}{% endblock %}
+      </main>
+    </div>
+  </div>
+
+  <script>
+    window.CERTITRUST_CSRF_TOKEN = {{ csrf_token | tojson | safe }};
+    document.addEventListener("DOMContentLoaded", () => {
+      const sidebar = document.getElementById("admin-sidebar");
+      const toggle = document.getElementById("sidebar-toggle");
+      if (toggle && sidebar) {
+        toggle.addEventListener("click", () => sidebar.classList.toggle("open"));
+      }
+    });
+  </script>
+  {% block extra_js %}{% endblock %}
+</body>
+</html>

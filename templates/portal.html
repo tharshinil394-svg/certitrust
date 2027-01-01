@@ -1,0 +1,276 @@
+<!DOCTYPE html>
+<html lang="en">
+<head>
+  <meta charset="UTF-8" />
+  <meta name="viewport" content="width=device-width, initial-scale=1.0" />
+  <title>CertiTrust — {{ event_name }} | Participant Certificate Portal</title>
+  <link rel="stylesheet" href="{{ url_for('static', filename='css/portal.css') }}" />
+</head>
+<body>
+  <!-- Header -->
+  <header class="site-header">
+    <div class="container header-inner">
+      <a href="{{ url_for('portal_home') }}" class="brand">
+        <div class="logo-placeholder" aria-label="Hackathon Logo Placeholder">
+          <svg width="36" height="36" viewBox="0 0 36 36" fill="none" xmlns="http://www.w3.org/2000/svg" role="img" aria-hidden="true">
+            <rect width="36" height="36" rx="8" fill="#0F2942" />
+            <path d="M18 7L27 11V17.5C27 22.8 23.15 27.6 18 29C12.85 27.6 9 22.8 9 17.5V11L18 7Z" stroke="#38BDF8" stroke-width="2" fill="none" />
+            <path d="M14 18L16.8 20.8L22.5 15" stroke="#FFFFFF" stroke-width="2.2" stroke-linecap="round" stroke-linejoin="round" />
+          </svg>
+        </div>
+        <div class="brand-text">
+          <span class="brand-name">CertiTrust</span>
+          <span class="event-name">{{ event_name }}</span>
+        </div>
+      </a>
+
+      <button class="nav-toggle" id="nav-toggle" aria-label="Toggle navigation" aria-expanded="false">
+        <span></span>
+        <span></span>
+        <span></span>
+      </button>
+
+      <nav class="main-nav" id="main-nav" aria-label="Primary Navigation">
+        <a href="#home" class="nav-link">Home</a>
+        <a href="#verify" class="nav-link">Verify Certificate</a>
+        <a href="#about" class="nav-link">About</a>
+      </nav>
+    </div>
+  </header>
+
+  <main>
+    <!-- Main Section: Participant Certificate Lookup -->
+    <section id="home" class="hero-section">
+      <div class="container">
+        <div class="hero-header">
+          <span class="pill-badge">Official Participant Portal</span>
+          <h1>Your Achievement, Digitally Verified</h1>
+          <p class="subtitle">Download your official hackathon participation certificate.</p>
+        </div>
+
+        <div class="card lookup-card">
+          <form id="lookup-form" novalidate>
+            <div class="form-grid">
+              <div class="form-group">
+                <label for="participant-name">Participant Full Name</label>
+                <input
+                  type="text"
+                  id="participant-name"
+                  name="participant_name"
+                  placeholder="Enter your full name"
+                  autocomplete="name"
+                  required
+                />
+              </div>
+
+              <div class="form-group">
+                <label for="participant-email">Registered Email Address</label>
+                <input
+                  type="email"
+                  id="participant-email"
+                  name="participant_email"
+                  placeholder="Enter your registered email"
+                  autocomplete="email"
+                  required
+                />
+              </div>
+            </div>
+
+            <div class="form-actions">
+              <button type="submit" class="btn btn-primary" id="find-cert-btn">
+                Find My Certificate
+              </button>
+              <span class="privacy-note">
+                Both full name and registered email are required to access your certificate.
+              </span>
+            </div>
+          </form>
+
+          <!-- Lookup Feedback / Error -->
+          <div id="lookup-feedback" class="feedback-box hidden" role="alert"></div>
+
+          <!-- Matched Certificate Result -->
+          <div id="lookup-result" class="cert-result hidden">
+            <div class="cert-result-header">
+              <div>
+                <span class="result-eyebrow">Certificate Found</span>
+                <h2 id="res-participant-name"></h2>
+              </div>
+              <span id="res-status-badge" class="status-badge"></span>
+            </div>
+
+            <div class="cert-meta-grid">
+              <div class="meta-item">
+                <span class="meta-label">Certificate ID</span>
+                <span class="meta-value mono" id="res-cert-id"></span>
+              </div>
+              <div class="meta-item">
+                <span class="meta-label">Event</span>
+                <span class="meta-value" id="res-event-name"></span>
+              </div>
+              <div class="meta-item">
+                <span class="meta-label">Category</span>
+                <span class="meta-value" id="res-category"></span>
+              </div>
+              <div class="meta-item">
+                <span class="meta-label">Issue Date</span>
+                <span class="meta-value" id="res-issue-date"></span>
+              </div>
+              <div class="meta-item" id="res-team-wrap">
+                <span class="meta-label">Team Name</span>
+                <span class="meta-value" id="res-team-name"></span>
+              </div>
+              <div class="meta-item" id="res-project-wrap">
+                <span class="meta-label">Project Title</span>
+                <span class="meta-value" id="res-project-title"></span>
+              </div>
+            </div>
+
+            <div class="cert-result-actions">
+              <a id="download-pdf-btn" href="#" class="btn btn-primary">
+                Download Certificate (PDF)
+              </a>
+              <button type="button" id="copy-verify-link-btn" class="btn btn-outline">
+                Copy Verification URL
+              </button>
+            </div>
+          </div>
+        </div>
+      </div>
+    </section>
+
+    <!-- Verification Section -->
+    <section id="verify" class="verify-section">
+      <div class="container">
+        <div class="section-heading">
+          <h2>Verify a Certificate</h2>
+          <p>
+            Enter a unique Certificate ID or scan the certificate QR code to verify its authenticity.
+          </p>
+        </div>
+
+        <div class="card verify-card">
+          <form id="verify-form" class="verify-form" novalidate>
+            <div class="form-group verify-input-group">
+              <label for="verify-cert-id">Certificate ID</label>
+              <div class="input-with-btn">
+                <input
+                  type="text"
+                  id="verify-cert-id"
+                  name="certificate_id"
+                  placeholder="Enter Certificate ID (e.g., CTH2027-XXXXXXXX)"
+                  value="{{ initial_verify_id or '' }}"
+                  required
+                />
+                <button type="submit" class="btn btn-primary" id="verify-cert-btn">
+                  Verify Certificate
+                </button>
+              </div>
+            </div>
+          </form>
+
+          <div id="verify-feedback" class="feedback-box hidden" role="alert"></div>
+
+          <div id="verify-result" class="verify-result hidden">
+            <div class="verify-status-banner" id="verify-status-banner">
+              <span class="status-pill" id="verify-status-label"></span>
+              <p id="verify-status-message"></p>
+            </div>
+
+            <div id="verify-details" class="cert-meta-grid hidden">
+              <div class="meta-item">
+                <span class="meta-label">Certificate ID</span>
+                <span class="meta-value mono" id="ver-cert-id"></span>
+              </div>
+              <div class="meta-item">
+                <span class="meta-label">Participant Name</span>
+                <span class="meta-value" id="ver-participant-name"></span>
+              </div>
+              <div class="meta-item">
+                <span class="meta-label">Event Name</span>
+                <span class="meta-value" id="ver-event-name"></span>
+              </div>
+              <div class="meta-item">
+                <span class="meta-label">Certificate Type</span>
+                <span class="meta-value" id="ver-category"></span>
+              </div>
+              <div class="meta-item">
+                <span class="meta-label">Issue Date</span>
+                <span class="meta-value" id="ver-issue-date"></span>
+              </div>
+              <div class="meta-item">
+                <span class="meta-label">Status</span>
+                <span class="meta-value" id="ver-status-text"></span>
+              </div>
+            </div>
+          </div>
+        </div>
+      </div>
+    </section>
+
+    <!-- About Section -->
+    <section id="about" class="about-section">
+      <div class="container">
+        <div class="section-heading">
+          <h2>About CertiTrust</h2>
+          <p>
+            "Your Achievement. Our Digital Trust." — Every official certificate issued through CertiTrust is protected against tampering.
+          </p>
+        </div>
+
+        <div class="about-grid">
+          <div class="about-card">
+            <h3>Unique Certificate ID</h3>
+            <p>
+              Each participant receives a globally unique identifier tied to their verified registration record and downloadable PDF.
+            </p>
+          </div>
+          <div class="about-card">
+            <h3>Trusted Authenticity</h3>
+            <p>
+              Every certificate is digitally signed by the issuing authority to ensure records remain authentic and unaltered.
+            </p>
+          </div>
+          <div class="about-card">
+            <h3>Instant QR Verification</h3>
+            <p>
+              Recruiters and institutions can scan the embedded QR code to confirm whether a certificate is VALID, REVOKED, or INVALID.
+            </p>
+          </div>
+        </div>
+      </div>
+    </section>
+  </main>
+
+  <!-- Footer -->
+  <footer class="site-footer">
+    <div class="container footer-inner">
+      <div class="footer-col">
+        <h4>CertiTrust</h4>
+        <p>Your Achievement. Our Digital Trust.</p>
+        <p class="footer-muted">Official Digital Certificate Platform for {{ event_name }}.</p>
+      </div>
+      <div class="footer-col">
+        <h4>Organiser</h4>
+        <p>{{ event_organizer }}</p>
+        <p class="footer-muted">Department of Computer Science &amp; Engineering</p>
+      </div>
+      <div class="footer-col">
+        <h4>Contact</h4>
+        <p>Email: <a href="mailto:certificates@certitrust.edu.in">certificates@certitrust.edu.in</a></p>
+        <p class="footer-muted">Support Hours: Mon – Fri, 9:00 AM – 5:00 PM IST</p>
+      </div>
+    </div>
+    <div class="footer-bottom">
+      <div class="container">
+        <span>&copy; 2027 CertiTrust. All rights reserved.</span>
+      </div>
+    </div>
+  </footer>
+
+  <script>
+    window.CERTITRUST_INITIAL_VERIFY = {{ initial_verify_result | tojson | safe }};
+  </script>
+  <script src="{{ url_for('static', filename='js/portal.js') }}"></script>
+</body>
+</html>
