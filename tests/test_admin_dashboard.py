@@ -451,7 +451,7 @@ def test_serial_number_100_participants_and_range_assignment(tmp_path):
         apply_resp = client.post(
             "/admin/api/participants/range-apply",
             headers={"X-CSRF-Token": api_csrf},
-            json={"ranges": ranges, "regenerate_pdfs": True},
+            json={"ranges": ranges, "regenerate_pdfs": True, "reissue_certificate": False},
         )
         assert apply_resp.status_code == 200
         assert apply_resp.get_json()["updated_count"] == 100
@@ -505,3 +505,67 @@ def test_serial_number_100_participants_and_range_assignment(tmp_path):
         assert client.get(f"/api/verify/{by_sn[1]['certificate_id']}").get_json()["status"] == "VALID"
         assert client.get(f"/api/verify/{by_sn[55]['certificate_id']}").get_json()["status"] == "VALID"
         assert client.get(f"/api/verify/{cid_5}").get_json()["status"] == "INVALID"
+
+        # Individual serials (with duplicate 13 and non-existing 999)
+        ind_prev = client.post(
+            "/admin/api/participants/range-preview",
+            headers={"X-CSRF-Token": api_csrf},
+            json={
+                "ranges": [
+                    {"serial_expression": "6, 13, 15, 13, 999", "certificate_type": "First Prize"}
+                ]
+            },
+        )
+        assert ind_prev.status_code == 200
+        ind_data = ind_prev.get_json()
+        assert ind_data["total_matched"] == 3
+        assert 13 in ind_data["duplicate_serials"]
+        assert 999 in ind_data["missing_serials"]
+
+        ind_apply = client.post(
+            "/admin/api/participants/range-apply",
+            headers={"X-CSRF-Token": api_csrf},
+            json={
+                "ranges": [{"serial_numbers": [6, 13, 15], "certificate_type": "First Prize"}],
+                "reissue_certificate": True,
+            },
+        )
+        assert ind_apply.status_code == 200
+        assert ind_apply.get_json()["reissued_count"] == 3
+
+        # Old IDs are REVOKED, new IDs for #6, #13, #15 are First Prize and VALID, #7 stays Winner
+        assert client.get(f"/api/verify/{by_sn[6]['certificate_id']}").get_json()["status"] == "REVOKED"
+        valid_after = client.get("/admin/api/certificates?status=valid").get_json()["certificates"]
+        valid_by_sn = {c["serial_number"]: c for c in valid_after}
+        assert valid_by_sn[6]["category"] == "First Prize"
+        assert valid_by_sn[13]["category"] == "First Prize"
+        assert valid_by_sn[15]["category"] == "First Prize"
+        assert valid_by_sn[7]["category"] == "Winner"
+        assert client.get(f"/api/verify/{valid_by_sn[6]['certificate_id']}").get_json()["status"] == "VALID"
+
+        # Mixed selection (ranges + individual serials) with custom type
+        mixed_prev = client.post(
+            "/admin/api/participants/range-preview",
+            headers={"X-CSRF-Token": api_csrf},
+            json={
+                "ranges": [
+                    {"serial_expression": "1-3, 13, 30-32", "certificate_type": "Special Award"}
+                ]
+            },
+        )
+        assert mixed_prev.status_code == 200
+        assert mixed_prev.get_json()["total_matched"] == 7
+
+        mixed_apply = client.post(
+            "/admin/api/participants/range-apply",
+            headers={"X-CSRF-Token": api_csrf},
+            json={
+                "ranges": [{"serial_expression": "1-3, 13, 30-32", "certificate_type": "Special Award"}],
+                "reissue_certificate": True,
+            },
+        )
+        assert mixed_apply.status_code == 200
+        assert mixed_apply.get_json()["updated_count"] == 7
+
+        specials = client.get("/admin/api/certificates?status=valid&category=Special Award").get_json()["certificates"]
+        assert sorted(c["serial_number"] for c in specials) == [1, 2, 3, 13, 30, 31, 32]

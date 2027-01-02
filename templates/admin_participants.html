@@ -32,20 +32,32 @@
   <div class="panel-header">
     <div>
       <h2>Bulk Certificate Assignment</h2>
-      <p class="panel-sub">Assign certificate types by serial number range (e.g. 1–10 Winner, 11–20 Runner-up).</p>
+      <p class="panel-sub">Assign certificate types using Range, Individual Serial Numbers, or Mixed selection.</p>
     </div>
   </div>
-  <div class="search-bar" style="align-items:center;">
-    <input type="number" id="range-start" min="1" placeholder="Start S.No. (e.g. 1)" style="width:150px;" />
-    <input type="number" id="range-end" min="1" placeholder="End S.No. (e.g. 10)" style="width:150px;" />
-    <select id="range-type" aria-label="Certificate type for range">
+  <div class="search-bar" style="align-items:center; flex-wrap:wrap;">
+    <select id="assign-mode" aria-label="Selection mode">
+      <option value="range">Range Selection</option>
+      <option value="individual">Individual Serial Numbers</option>
+      <option value="mixed">Mixed (Ranges + Individual)</option>
+    </select>
+    <input type="number" id="range-start" min="1" placeholder="Start S.No. (e.g. 1)" style="width:145px;" />
+    <input type="number" id="range-end" min="1" placeholder="End S.No. (e.g. 10)" style="width:145px;" />
+    <input type="text" id="serial-expr-input" class="hidden" placeholder="e.g. 5, 13, 15 or 1-10, 13, 30-40" style="min-width:250px;" />
+    <select id="range-type" aria-label="Certificate type for selection">
       <option value="Winner">Winner</option>
+      <option value="First Prize">First Prize</option>
+      <option value="Second Prize">Second Prize</option>
+      <option value="Third Prize">Third Prize</option>
       <option value="Runner-up">Runner-up</option>
       <option value="Participation">Participation</option>
       <option value="Volunteer">Volunteer</option>
+      <option value="Special Award">Special Award</option>
       <option value="Participant">Participant</option>
+      <option value="__custom__">Custom Type...</option>
     </select>
-    <button type="button" class="btn btn-outline btn-sm" id="add-range-rule-btn">Add Range Rule</button>
+    <input type="text" id="range-custom-type" class="hidden" placeholder="Enter custom certificate type" style="width:180px;" />
+    <button type="button" class="btn btn-outline btn-sm" id="add-range-rule-btn">Add Rule</button>
     <button type="button" class="btn btn-primary btn-sm" id="preview-range-btn">Apply</button>
     <button type="button" class="btn btn-outline btn-sm" id="generate-range-pdfs-btn">Generate Range PDFs</button>
   </div>
@@ -308,23 +320,34 @@
 <div id="range-preview-modal" class="modal-backdrop hidden" role="dialog" aria-modal="true" aria-labelledby="range-preview-title">
   <div class="modal-card modal-card-wide">
     <div class="modal-header">
-      <h3 id="range-preview-title">Preview Serial Range Certificate Assignment</h3>
+      <h3 id="range-preview-title">Preview Bulk Certificate Assignment</h3>
       <button type="button" class="btn btn-outline btn-xs" id="close-range-preview-modal">Cancel</button>
     </div>
     <p id="range-preview-summary" style="margin:0 0 8px; color:#0f2942; font-weight:600;"></p>
     <div id="range-preview-overlap-alert" class="notice-banner hidden" style="margin-bottom:10px; background:#fef2f2; border-color:#fecaca; color:#b91c1c;"></div>
-    <div class="table-scroll" style="max-height:290px; border:1px solid #e2e8f0; border-radius:8px;">
+    <div id="range-preview-warn-alert" class="notice-banner hidden" style="margin-bottom:10px; background:#fffbeb; border-color:#fde68a; color:#92400e;"></div>
+    <div class="table-scroll" style="max-height:260px; border:1px solid #e2e8f0; border-radius:8px;">
       <table class="records-table">
         <thead>
           <tr>
-            <th>S.No.</th>
-            <th>Participant Name</th>
-            <th>Current Certificate Type</th>
+            <th>Serial No.</th>
+            <th>Participant</th>
+            <th>Current Type</th>
             <th>New Certificate Type</th>
+            <th>Remove</th>
           </tr>
         </thead>
         <tbody id="range-preview-tbody"></tbody>
       </table>
+    </div>
+    <div class="modal-field" style="margin-top:10px;">
+      <label class="modal-checkbox-row">
+        <input type="checkbox" id="range-reissue-checkbox" checked />
+        <span>
+          <strong>Reissue affected certificates with new IDs (Recommended)</strong><br />
+          Revokes previous certificate IDs and generates new signed certificates instead of silently altering issued PDFs.
+        </span>
+      </label>
     </div>
     <div class="modal-actions">
       <button type="button" class="btn btn-outline btn-sm" id="cancel-range-preview-modal">Cancel</button>

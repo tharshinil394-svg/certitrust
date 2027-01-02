@@ -1670,72 +1670,170 @@ def create_app(config_class=Config) -> Flask:
             }
         ), 200
 
-    def _parse_and_validate_ranges(raw_ranges) -> tuple[list[dict], list[str], str | None]:
-        """Validate serial number range rules and detect overlaps."""
+    def _expand_serial_expression(expr: str) -> tuple[list[int], list[int], str | None]:
+        """Parse a mixed string like '1-10, 13, 15, 30-40' into (unique_serials, duplicates, error)."""
+        tokens = [t.strip() for t in str(expr or "").split(",") if t.strip()]
+        if not tokens:
+            return [], [], "Enter at least one serial number or range."
+        seen: set[int] = set()
+        ordered: list[int] = []
+        dups: list[int] = []
+        for tok in tokens:
+            if "-" in tok:
+                parts = [p.strip() for p in tok.split("-")]
+                if len(parts) != 2 or not parts[0].isdigit() or not parts[1].isdigit():
+                    return [], [], f"Invalid range token '{tok}'. Use format like 1-10."
+                s_num, e_num = int(parts[0]), int(parts[1])
+                if s_num < 1 or e_num < s_num:
+                    return [], [], f"Invalid range '{tok}'. Start must be >= 1 and <= End."
+                if (e_num - s_num) > 5000:
+                    return [], [], f"Range '{tok}' is too large."
+                for n in range(s_num, e_num + 1):
+                    if n in seen:
+                        dups.append(n)
+                    else:
+                        seen.add(n)
+                        ordered.append(n)
+            else:
+                if not tok.isdigit():
+                    return [], [], f"Invalid serial number '{tok}'. Serial numbers must be positive integers."
+                n = int(tok)
+                if n < 1:
+                    return [], [], f"Invalid serial number '{tok}'. Must be >= 1."
+                if n in seen:
+                    dups.append(n)
+                else:
+                    seen.add(n)
+                    ordered.append(n)
+        return ordered, sorted(set(dups)), None
+
+    def _parse_and_validate_ranges(raw_ranges) -> tuple[list[dict], list[str], list[int], str | None]:
+        """Validate range, individual, or mixed serial rules and detect overlaps & duplicates."""
         if not isinstance(raw_ranges, list) or len(raw_ranges) == 0:
-            return [], [], "Please provide at least one serial number range."
+            return [], [], [], "Please provide at least one serial number range or selection."
 
         parsed: list[dict] = []
+        all_dups: set[int] = set()
         for idx, item in enumerate(raw_ranges, start=1):
-            try:
-                start_sn = int(item.get("start_serial"))
-                end_sn = int(item.get("end_serial"))
-            except (TypeError, ValueError):
-                return [], [], f"Rule #{idx}: Starting and ending serial numbers must be integers."
             cert_type = str(item.get("certificate_type") or "").strip()
-            if start_sn < 1 or end_sn < start_sn:
-                return [], [], f"Rule #{idx}: Invalid range ({start_sn}–{end_sn}). Start must be >= 1 and <= End."
             if not cert_type:
-                return [], [], f"Rule #{idx}: Certificate type is required."
-            parsed.append(
-                {
-                    "start_serial": start_sn,
-                    "end_serial": end_sn,
-                    "certificate_type": cert_type,
-                }
-            )
+                return [], [], [], f"Rule #{idx}: Certificate type is required."
+
+            serials_list: list[int] = []
+            explicit_serials = item.get("serial_numbers")
+            serial_expr = item.get("serial_expression")
+
+            if serial_expr is not None and str(serial_expr).strip():
+                serials_list, dups, err = _expand_serial_expression(str(serial_expr))
+                if err:
+                    return [], [], [], f"Rule #{idx}: {err}"
+                all_dups.update(dups)
+                label = str(serial_expr).strip()
+                parsed.append(
+                    {
+                        "mode": "mixed",
+                        "label": label,
+                        "serial_numbers": serials_list,
+                        "certificate_type": cert_type,
+                    }
+                )
+            elif isinstance(explicit_serials, list) and len(explicit_serials) > 0:
+                seen_local: set[int] = set()
+                for val in explicit_serials:
+                    try:
+                        n = int(val)
+                    except (TypeError, ValueError):
+                        return [], [], [], f"Rule #{idx}: Invalid serial number '{val}'."
+                    if n < 1:
+                        return [], [], [], f"Rule #{idx}: Serial numbers must be >= 1."
+                    if n in seen_local:
+                        all_dups.add(n)
+                    else:
+                        seen_local.add(n)
+                        serials_list.append(n)
+                parsed.append(
+                    {
+                        "mode": "individual",
+                        "label": ", ".join(str(s) for s in serials_list[:8]) + ("..." if len(serials_list) > 8 else ""),
+                        "serial_numbers": serials_list,
+                        "certificate_type": cert_type,
+                    }
+                )
+            else:
+                try:
+                    start_sn = int(item.get("start_serial"))
+                    end_sn = int(item.get("end_serial"))
+                except (TypeError, ValueError):
+                    return [], [], [], f"Rule #{idx}: Starting and ending serial numbers must be integers."
+                if start_sn < 1 or end_sn < start_sn:
+                    return [], [], [], f"Rule #{idx}: Invalid range ({start_sn}–{end_sn}). Start must be >= 1 and <= End."
+                serials_list = list(range(start_sn, end_sn + 1))
+                parsed.append(
+                    {
+                        "mode": "range",
+                        "label": f"{start_sn}–{end_sn}",
+                        "start_serial": start_sn,
+                        "end_serial": end_sn,
+                        "serial_numbers": serials_list,
+                        "certificate_type": cert_type,
+                    }
+                )
 
         overlaps: list[str] = []
         for i in range(len(parsed)):
+            set_a = set(parsed[i]["serial_numbers"])
             for j in range(i + 1, len(parsed)):
-                a, b = parsed[i], parsed[j]
-                if a["start_serial"] <= b["end_serial"] and b["start_serial"] <= a["end_serial"]:
+                set_b = set(parsed[j]["serial_numbers"])
+                shared = set_a & set_b
+                if shared:
                     overlaps.append(
-                        f"Range {a['start_serial']}–{a['end_serial']} ({a['certificate_type']}) overlaps with {b['start_serial']}–{b['end_serial']} ({b['certificate_type']})"
+                        f"Selection {parsed[i]['label']} ({parsed[i]['certificate_type']}) overlaps with {parsed[j]['label']} ({parsed[j]['certificate_type']}) on {len(shared)} serial(s)"
                     )
-        return parsed, overlaps, None
+        return parsed, overlaps, sorted(all_dups), None
 
     @app.route("/admin/api/participants/range-preview", methods=["POST"])
     @admin_required
     @role_required("student_admin", "admin", "super_admin")
     def admin_range_assignment_preview():
-        """Preview serial-number-range certificate type assignments and detect overlaps."""
+        """Preview range, individual, or mixed serial certificate type assignments."""
         if not _validate_csrf():
             return jsonify({"error": "Invalid or expired security token."}), 400
 
         payload = request.get_json(silent=True) or {}
-        ranges, overlaps, err = _parse_and_validate_ranges(payload.get("ranges"))
+        rules, overlaps, dup_serials, err = _parse_and_validate_ranges(payload.get("ranges"))
         if err:
             return jsonify({"error": err}), 400
 
         db = get_db()
         matched_map: dict[int, dict] = {}
         range_summaries: list[dict] = []
+        missing_serials: list[int] = []
 
-        for r in ranges:
+        for r in rules:
+            sns = r["serial_numbers"]
+            placeholders = ",".join("?" for _ in sns)
             rows = db.execute(
-                """
+                f"""
                 SELECT serial_number, certificate_id, participant_name, participant_email, category
                 FROM certificates
-                WHERE serial_number BETWEEN ? AND ?
+                WHERE serial_number IN ({placeholders})
                 ORDER BY serial_number ASC
                 """,
-                (r["start_serial"], r["end_serial"]),
+                tuple(sns),
             ).fetchall()
+            found_sns = {int(row["serial_number"]) for row in rows}
+            if r["mode"] != "range":
+                for sn in sns:
+                    if sn not in found_sns and sn not in missing_serials:
+                        missing_serials.append(sn)
+            elif len(rows) == 0:
+                missing_serials.extend(sns[:5])
+
             range_summaries.append(
                 {
-                    "start_serial": r["start_serial"],
-                    "end_serial": r["end_serial"],
+                    "label": r["label"],
+                    "start_serial": r.get("start_serial"),
+                    "end_serial": r.get("end_serial"),
                     "certificate_type": r["certificate_type"],
                     "matched_count": len(rows),
                 }
@@ -1757,6 +1855,8 @@ def create_app(config_class=Config) -> Flask:
                 "ranges_summary": range_summaries,
                 "overlaps": overlaps,
                 "has_overlaps": len(overlaps) > 0,
+                "duplicate_serials": dup_serials,
+                "missing_serials": sorted(missing_serials),
                 "total_matched": len(participants),
                 "participants": participants,
             }
@@ -1766,94 +1866,109 @@ def create_app(config_class=Config) -> Flask:
     @admin_required
     @role_required("student_admin", "admin", "super_admin")
     def admin_range_assignment_apply():
-        """Apply serial-number-range certificate type assignments in a single transaction."""
+        """Apply range, individual, or mixed serial certificate type assignments in a transaction."""
         if not _validate_csrf():
             return jsonify({"error": "Invalid or expired security token."}), 400
 
         payload = request.get_json(silent=True) or {}
-        ranges, overlaps, err = _parse_and_validate_ranges(payload.get("ranges"))
+        rules, overlaps, _, err = _parse_and_validate_ranges(payload.get("ranges"))
         if err:
             return jsonify({"error": err}), 400
         if overlaps and not payload.get("allow_overlaps", False):
             return jsonify({"error": overlaps[0], "overlaps": overlaps}), 400
 
         regenerate_pdfs = bool(payload.get("regenerate_pdfs", True))
+        reissue_cert = bool(payload.get("reissue_certificate", True))
         db = get_db()
         active_key = _get_active_signing_key(app, db)
         priv_key = load_private_key(active_key["private_key_path"])
         active_template = _get_active_template(db)
-        prepared_tpl = PreparedTemplate(active_template) if (regenerate_pdfs and active_template) else None
+        prepared_tpl = PreparedTemplate(active_template) if ((regenerate_pdfs or reissue_cert) and active_template) else None
 
         target_updates: dict[int, tuple[object, str]] = {}
-        for r in ranges:
+        for r in rules:
+            sns = r["serial_numbers"]
+            placeholders = ",".join("?" for _ in sns)
             rows = db.execute(
-                """
+                f"""
                 SELECT c.*, COALESCE(e.event_name, 'JANUS 2027') AS event_name,
                        COALESCE(e.event_date, c.issue_date) AS event_date
                 FROM certificates c
                 LEFT JOIN events e ON c.event_id = e.id
-                WHERE c.serial_number BETWEEN ? AND ?
+                WHERE c.serial_number IN ({placeholders})
                 ORDER BY c.serial_number ASC
                 """,
-                (r["start_serial"], r["end_serial"]),
+                tuple(sns),
             ).fetchall()
             for row in rows:
                 target_updates[int(row["serial_number"])] = (row, r["certificate_type"])
 
         if not target_updates:
-            return jsonify({"error": "No participants found in the specified serial number range(s)."}), 404
+            return jsonify({"error": "No participants found for the specified serial numbers."}), 404
 
         updated_count = 0
+        reissued_count = 0
         try:
             db.execute("BEGIN")
             for sn in sorted(target_updates.keys()):
                 row, new_type = target_updates[sn]
-                new_hash = compute_payload_hash(
-                    certificate_id=row["certificate_id"],
-                    participant_name=row["participant_name"],
-                    participant_email=row["participant_email"],
-                    category=new_type,
-                    issue_date=row["issue_date"],
-                    event_id=row["event_id"],
-                )
-                new_sig = sign_payload_hash_with_key(new_hash, priv_key)
-                db.execute(
-                    """
-                    UPDATE certificates
-                    SET category = ?,
-                        payload_hash = ?,
-                        digital_signature = ?,
-                        key_id = ?,
-                        updated_at = CURRENT_TIMESTAMP
-                    WHERE id = ?
-                    """,
-                    (new_type, new_hash, new_sig, active_key["key_id"], row["id"]),
-                )
-                if regenerate_pdfs:
-                    pdf_file = Path(app.config["CERTIFICATES_DIR"]) / f"{row['certificate_id']}.pdf"
-                    verify_url = _build_verification_url(app, row["certificate_id"])
-                    cert_dict = dict(row)
-                    cert_dict.update({"category": new_type, "payload_hash": new_hash})
-                    generate_certificate_pdf(
-                        cert_data=cert_dict,
-                        event_name=row["event_name"],
-                        verification_url=verify_url,
-                        output_path=str(pdf_file),
-                        template_config=active_template,
-                        prepared_template=prepared_tpl,
+                if reissue_cert:
+                    _reissue_certificate_record(
+                        db,
+                        row,
+                        g.admin["id"],
+                        request.remote_addr,
+                        overrides={"category": new_type},
+                        prepared_tpl=prepared_tpl,
+                        active_key=active_key,
+                        active_template=active_template,
                     )
+                    reissued_count += 1
+                else:
+                    new_hash = compute_payload_hash(
+                        certificate_id=row["certificate_id"],
+                        participant_name=row["participant_name"],
+                        participant_email=row["participant_email"],
+                        category=new_type,
+                        issue_date=row["issue_date"],
+                        event_id=row["event_id"],
+                    )
+                    new_sig = sign_payload_hash_with_key(new_hash, priv_key)
+                    db.execute(
+                        """
+                        UPDATE certificates
+                        SET category = ?,
+                            payload_hash = ?,
+                            digital_signature = ?,
+                            key_id = ?,
+                            updated_at = CURRENT_TIMESTAMP
+                        WHERE id = ?
+                        """,
+                        (new_type, new_hash, new_sig, active_key["key_id"], row["id"]),
+                    )
+                    if regenerate_pdfs:
+                        pdf_file = Path(app.config["CERTIFICATES_DIR"]) / f"{row['certificate_id']}.pdf"
+                        verify_url = _build_verification_url(app, row["certificate_id"])
+                        cert_dict = dict(row)
+                        cert_dict.update({"category": new_type, "payload_hash": new_hash})
+                        generate_certificate_pdf(
+                            cert_data=cert_dict,
+                            event_name=row["event_name"],
+                            verification_url=verify_url,
+                            output_path=str(pdf_file),
+                            template_config=active_template,
+                            prepared_template=prepared_tpl,
+                        )
                 updated_count += 1
 
-            summary = ", ".join(
-                f"{r['start_serial']}-{r['end_serial']}:{r['certificate_type']}" for r in ranges
-            )
+            summary = ", ".join(f"{r['label']}:{r['certificate_type']}" for r in rules)
             _record_audit_log(
                 db,
                 g.admin["id"],
                 "BULK_RANGE_ASSIGNED",
                 "certificate",
                 f"{updated_count}_records",
-                f"Applied serial range assignment ({summary}) to {updated_count} participant(s)",
+                f"Applied serial assignment ({summary}) to {updated_count} participant(s) (reissued={reissued_count})",
                 request.remote_addr,
             )
             db.commit()
@@ -1861,7 +1976,7 @@ def create_app(config_class=Config) -> Flask:
             db.rollback()
             return jsonify({"error": f"Range assignment failed: {exc}"}), 500
 
-        return jsonify({"updated_count": updated_count, "ranges": ranges}), 200
+        return jsonify({"updated_count": updated_count, "reissued_count": reissued_count, "ranges": rules}), 200
 
     @app.route("/admin/api/generate/by-serial", methods=["POST"])
     @admin_required
