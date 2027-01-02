@@ -163,7 +163,6 @@ document.addEventListener("DOMContentLoaded", () => {
       ["Participant Name", c.participant_name],
       ["Email Address", c.participant_email],
       ["Certificate Type", c.category],
-      ["Event", c.event_name || "JANUS 2027"],
       ["Team Name", c.team_name || "—"],
       ["Project Title", c.project_title || "—"],
       ["Issue Date", c.issue_date],
