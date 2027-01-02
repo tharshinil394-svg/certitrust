@@ -57,6 +57,7 @@
           <option value="custom_text">Custom Text Field</option>
           <option value="participant_name">Participant Name</option>
           <option value="certificate_id">Certificate ID</option>
+          <option value="certificate_type">Certificate Type</option>
           <option value="issue_date">Issue Date</option>
           <option value="qr_code">QR Code</option>
         </select>
@@ -198,6 +199,67 @@
               <input type="checkbox" id="prop-shrink" />
               <span>Auto-shrink long text to fit box</span>
             </label>
+          </div>
+
+          <div id="bg-appearance-props" style="margin-top: 14px; padding-top: 12px; border-top: 1px solid #e2e8f0;">
+            <div style="font-size: 0.85rem; font-weight: 700; color: var(--navy); margin-bottom: 8px;">Background &amp; Appearance</div>
+            <div class="controls-two-col">
+              <div class="ctrl-group">
+                <label for="prop-bg-mode">Background Mode</label>
+                <select id="prop-bg-mode">
+                  <option value="default">Default (Original)</option>
+                  <option value="transparent">Transparent</option>
+                  <option value="custom">Custom Colour</option>
+                </select>
+              </div>
+              <div class="ctrl-group">
+                <label for="prop-bg-color">Background Colour</label>
+                <div style="display:flex; gap:6px; align-items:center;">
+                  <input type="color" id="prop-bg-color" value="#DCEEFF" style="width:42px; padding:2px;" />
+                  <input type="text" id="prop-bg-hex" value="#DCEEFF" maxlength="7" placeholder="#DCEEFF" style="width:88px;" />
+                </div>
+              </div>
+              <div class="ctrl-group">
+                <label for="prop-bg-opacity">Opacity (<span id="prop-bg-opacity-val">100%</span>)</label>
+                <input type="range" id="prop-bg-opacity" min="0" max="1" step="0.05" value="1" />
+              </div>
+              <div class="ctrl-group">
+                <label for="prop-bg-radius">Border Radius (pt)</label>
+                <input type="number" id="prop-bg-radius" min="0" max="40" step="1" value="0" />
+              </div>
+              <div class="ctrl-group">
+                <label for="prop-bg-padding">Padding (pt)</label>
+                <input type="number" id="prop-bg-padding" min="0" max="30" step="1" value="0" />
+              </div>
+              <div class="ctrl-group">
+                <label for="prop-bg-width">BG Width (pt, auto if blank)</label>
+                <input type="number" id="prop-bg-width" min="0" step="1" placeholder="Auto" />
+              </div>
+              <div class="ctrl-group">
+                <label for="prop-bg-height">BG Height (pt, auto if blank)</label>
+                <input type="number" id="prop-bg-height" min="0" step="1" placeholder="Auto" />
+              </div>
+              <div class="ctrl-group">
+                <label for="prop-bg-h-align">Horizontal Align</label>
+                <select id="prop-bg-h-align">
+                  <option value="left">Left</option>
+                  <option value="center">Center</option>
+                  <option value="right">Right</option>
+                </select>
+              </div>
+              <div class="ctrl-group">
+                <label for="prop-bg-v-align">Vertical Align</label>
+                <select id="prop-bg-v-align">
+                  <option value="top">Top</option>
+                  <option value="middle">Middle</option>
+                  <option value="bottom">Bottom</option>
+                </select>
+              </div>
+            </div>
+            <div style="display:flex; gap:6px; flex-wrap:wrap; margin-top:8px;">
+              <button type="button" class="btn btn-outline btn-xs" id="prop-bg-transparent-btn">Transparent</button>
+              <button type="button" class="btn btn-outline btn-xs" id="prop-bg-reset-btn">Reset to Default</button>
+            </div>
           </div>
         </div>
       </aside>

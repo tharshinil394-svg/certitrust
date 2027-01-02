@@ -2611,7 +2611,14 @@ def create_app(config_class=Config) -> Flask:
 
         raw_elements = data.get("elements")
         if isinstance(raw_elements, list):
-            allowed_types = {"participant_name", "certificate_id", "qr_code", "issue_date", "custom_text"}
+            allowed_types = {
+                "participant_name",
+                "certificate_id",
+                "certificate_type",
+                "qr_code",
+                "issue_date",
+                "custom_text",
+            }
             cleaned_elements = []
             for idx, el in enumerate(raw_elements):
                 el_type = el.get("type")
@@ -2625,6 +2632,44 @@ def create_app(config_class=Config) -> Flask:
                 except (TypeError, ValueError):
                     return jsonify({"error": "Invalid normalised element coordinates."}), 400
 
+                bg_mode = str(el.get("bg_mode") or "default").lower()
+                if bg_mode not in ("default", "transparent", "custom"):
+                    bg_mode = "default"
+                bg_color = str(el.get("bg_color") or "#FFFFFF").strip()
+                if not bg_color.startswith("#") or len(bg_color) != 7:
+                    bg_color = "#FFFFFF"
+                try:
+                    bg_opacity = min(1.0, max(0.0, float(el.get("bg_opacity", 1.0))))
+                except (TypeError, ValueError):
+                    bg_opacity = 1.0
+                try:
+                    bg_radius = min(40.0, max(0.0, float(el.get("bg_radius", 0.0))))
+                except (TypeError, ValueError):
+                    bg_radius = 0.0
+                try:
+                    bg_padding = min(30.0, max(0.0, float(el.get("bg_padding", 0.0))))
+                except (TypeError, ValueError):
+                    bg_padding = 0.0
+
+                bg_width = el.get("bg_width")
+                try:
+                    bg_width = round(min(page_w, max(0.0, float(bg_width))), 2) if bg_width not in (None, "", 0, "0") else None
+                except (TypeError, ValueError):
+                    bg_width = None
+
+                bg_height = el.get("bg_height")
+                try:
+                    bg_height = round(min(page_h, max(0.0, float(bg_height))), 2) if bg_height not in (None, "", 0, "0") else None
+                except (TypeError, ValueError):
+                    bg_height = None
+
+                bg_h_align = str(el.get("bg_h_align") or "center").lower()
+                if bg_h_align not in ("left", "center", "right"):
+                    bg_h_align = "center"
+                bg_v_align = str(el.get("bg_v_align") or "middle").lower()
+                if bg_v_align not in ("top", "middle", "bottom"):
+                    bg_v_align = "middle"
+
                 item = {
                     "id": str(el.get("id") or f"el_{idx}"),
                     "type": el_type,
@@ -2633,6 +2678,15 @@ def create_app(config_class=Config) -> Flask:
                     "ny": round(ny, 5),
                     "nw": round(nw, 5),
                     "nh": round(nh, 5),
+                    "bg_mode": bg_mode,
+                    "bg_color": bg_color,
+                    "bg_opacity": round(bg_opacity, 2),
+                    "bg_radius": round(bg_radius, 1),
+                    "bg_padding": round(bg_padding, 1),
+                    "bg_width": bg_width,
+                    "bg_height": bg_height,
+                    "bg_h_align": bg_h_align,
+                    "bg_v_align": bg_v_align,
                 }
                 if el_type != "qr_code":
                     ff = el.get("font_family") or "Helvetica"

@@ -80,6 +80,20 @@ document.addEventListener("DOMContentLoaded", () => {
   const propAlign = document.getElementById("prop-align");
   const propShrink = document.getElementById("prop-shrink");
 
+  const propBgMode = document.getElementById("prop-bg-mode");
+  const propBgColor = document.getElementById("prop-bg-color");
+  const propBgHex = document.getElementById("prop-bg-hex");
+  const propBgOpacity = document.getElementById("prop-bg-opacity");
+  const propBgOpacityVal = document.getElementById("prop-bg-opacity-val");
+  const propBgRadius = document.getElementById("prop-bg-radius");
+  const propBgPadding = document.getElementById("prop-bg-padding");
+  const propBgWidth = document.getElementById("prop-bg-width");
+  const propBgHeight = document.getElementById("prop-bg-height");
+  const propBgHAlign = document.getElementById("prop-bg-h-align");
+  const propBgVAlign = document.getElementById("prop-bg-v-align");
+  const propBgTransparentBtn = document.getElementById("prop-bg-transparent-btn");
+  const propBgResetBtn = document.getElementById("prop-bg-reset-btn");
+
   let activeTemplate = window.CERTITRUST_ACTIVE_TEMPLATE || null;
   let templateUploaded = Boolean(activeTemplate);
   let elements = activeTemplate && Array.isArray(activeTemplate.elements)
@@ -116,9 +130,19 @@ document.addEventListener("DOMContentLoaded", () => {
   function sampleDisplayFor(el) {
     if (el.type === "participant_name") return (tplSampleName.value || "Participant Name").trim();
     if (el.type === "certificate_id") return "CTH2027-XXXXXXXX";
+    if (el.type === "certificate_type") return "Participation";
     if (el.type === "issue_date") return new Date().toISOString().slice(0, 10);
     if (el.type === "custom_text") return el.text_template || "Custom Text";
     return "";
+  }
+
+  function hexToRgba(hex, alpha) {
+    const clean = (hex || "#FFFFFF").replace("#", "");
+    if (clean.length !== 6) return `rgba(255,255,255,${alpha})`;
+    const r = parseInt(clean.slice(0, 2), 16);
+    const g = parseInt(clean.slice(2, 4), 16);
+    const b = parseInt(clean.slice(4, 6), 16);
+    return `rgba(${r}, ${g}, ${b}, ${alpha})`;
   }
 
   function syncPropertyPanel() {
@@ -141,6 +165,20 @@ document.addEventListener("DOMContentLoaded", () => {
     propY.value = Math.round(el.ny * pageH);
     propW.value = Math.round(el.nw * pageW);
     propH.value = Math.round(el.nh * pageH);
+
+    if (propBgMode) propBgMode.value = el.bg_mode || "default";
+    const bgHex = el.bg_color || "#DCEEFF";
+    if (propBgColor) propBgColor.value = bgHex;
+    if (propBgHex) propBgHex.value = bgHex;
+    const op = el.bg_opacity !== undefined ? Number(el.bg_opacity) : 1;
+    if (propBgOpacity) propBgOpacity.value = String(op);
+    if (propBgOpacityVal) propBgOpacityVal.textContent = `${Math.round(op * 100)}%`;
+    if (propBgRadius) propBgRadius.value = el.bg_radius ?? 0;
+    if (propBgPadding) propBgPadding.value = el.bg_padding ?? 0;
+    if (propBgWidth) propBgWidth.value = el.bg_width ?? "";
+    if (propBgHeight) propBgHeight.value = el.bg_height ?? "";
+    if (propBgHAlign) propBgHAlign.value = el.bg_h_align || "center";
+    if (propBgVAlign) propBgVAlign.value = el.bg_v_align || "middle";
 
     if (el.type === "qr_code") {
       textOnlyProps.classList.add("hidden");
@@ -184,20 +222,68 @@ document.addEventListener("DOMContentLoaded", () => {
       box.style.width = `${el.nw * 100}%`;
       box.style.height = `${el.nh * 100}%`;
 
+      if (el.bg_mode === "custom" && el.bg_color) {
+        const bgLayer = document.createElement("div");
+        const opacity = el.bg_opacity !== undefined ? Number(el.bg_opacity) : 1;
+        const radiusPt = Number(el.bg_radius || 0);
+        const padPt = Number(el.bg_padding || 0);
+        bgLayer.style.position = "absolute";
+        bgLayer.style.pointerEvents = "none";
+        bgLayer.style.backgroundColor = hexToRgba(el.bg_color, opacity);
+        bgLayer.style.borderRadius = `${radiusPt * scale}px`;
+        bgLayer.style.zIndex = "0";
+
+        if (el.bg_width && Number(el.bg_width) > 0) {
+          bgLayer.style.width = `${Number(el.bg_width) * scale}px`;
+          const ha = el.bg_h_align || "center";
+          if (ha === "left") bgLayer.style.left = `${-padPt * scale}px`;
+          else if (ha === "right") bgLayer.style.right = `${-padPt * scale}px`;
+          else {
+            bgLayer.style.left = "50%";
+            bgLayer.style.transform = "translateX(-50%)";
+          }
+        } else {
+          bgLayer.style.left = `${-padPt * scale}px`;
+          bgLayer.style.right = `${-padPt * scale}px`;
+        }
+
+        if (el.bg_height && Number(el.bg_height) > 0) {
+          bgLayer.style.height = `${Number(el.bg_height) * scale}px`;
+          const va = el.bg_v_align || "middle";
+          if (va === "top") bgLayer.style.top = `${-padPt * scale}px`;
+          else if (va === "bottom") bgLayer.style.bottom = `${-padPt * scale}px`;
+          else {
+            bgLayer.style.top = "50%";
+            bgLayer.style.transform = (bgLayer.style.transform ? bgLayer.style.transform + " " : "") + "translateY(-50%)";
+          }
+        } else {
+          bgLayer.style.top = `${-padPt * scale}px`;
+          bgLayer.style.bottom = `${-padPt * scale}px`;
+        }
+        box.appendChild(bgLayer);
+      }
+
       if (el.type === "qr_code") {
         const qrInner = document.createElement("div");
         qrInner.className = "editor-el-qr";
+        qrInner.style.position = "relative";
+        qrInner.style.zIndex = "1";
         qrInner.textContent = "QR CODE";
         box.appendChild(qrInner);
       } else {
         const span = document.createElement("span");
         span.className = "editor-el-text";
+        span.style.position = "relative";
+        span.style.zIndex = "1";
         span.textContent = sampleDisplayFor(el);
         span.style.fontFamily = fontMap[el.font_family] || fontMap.Helvetica;
         span.style.fontWeight = el.font_weight === "bold" ? "700" : "400";
         span.style.fontSize = `${(Number(el.font_size) || 24) * scale}px`;
         span.style.color = el.font_color || "#0F2942";
         span.style.textAlign = el.text_align || "center";
+        const va = el.bg_v_align || "middle";
+        box.style.display = "flex";
+        box.style.alignItems = va === "top" ? "flex-start" : va === "bottom" ? "flex-end" : "center";
         box.appendChild(span);
       }
 
@@ -626,6 +712,80 @@ document.addEventListener("DOMContentLoaded", () => {
   bindPropInput(propShrink, (el) => {
     el.auto_shrink = propShrink.checked;
   });
+  bindPropInput(propBgMode, (el) => {
+    el.bg_mode = propBgMode.value;
+    if (el.bg_mode === "custom" && !el.bg_color) {
+      el.bg_color = propBgColor ? propBgColor.value : "#DCEEFF";
+    }
+  });
+  bindPropInput(propBgColor, (el) => {
+    el.bg_mode = "custom";
+    el.bg_color = propBgColor.value;
+    if (propBgMode) propBgMode.value = "custom";
+    if (propBgHex) propBgHex.value = propBgColor.value.toUpperCase();
+  });
+  if (propBgHex) {
+    propBgHex.addEventListener("input", () => {
+      const el = getSelected();
+      if (!el) return;
+      const val = propBgHex.value.trim();
+      if (/^#[0-9A-Fa-f]{6}$/.test(val)) {
+        el.bg_mode = "custom";
+        el.bg_color = val.toUpperCase();
+        if (propBgMode) propBgMode.value = "custom";
+        if (propBgColor) propBgColor.value = el.bg_color;
+        renderElements();
+      }
+    });
+  }
+  bindPropInput(propBgOpacity, (el) => {
+    el.bg_opacity = Math.min(1, Math.max(0, Number(propBgOpacity.value)));
+    if (propBgOpacityVal) propBgOpacityVal.textContent = `${Math.round(el.bg_opacity * 100)}%`;
+  });
+  bindPropInput(propBgRadius, (el) => {
+    el.bg_radius = Math.min(40, Math.max(0, Number(propBgRadius.value) || 0));
+  });
+  bindPropInput(propBgPadding, (el) => {
+    el.bg_padding = Math.min(30, Math.max(0, Number(propBgPadding.value) || 0));
+  });
+  bindPropInput(propBgWidth, (el) => {
+    el.bg_width = propBgWidth.value ? Math.max(1, Number(propBgWidth.value)) : null;
+  });
+  bindPropInput(propBgHeight, (el) => {
+    el.bg_height = propBgHeight.value ? Math.max(1, Number(propBgHeight.value)) : null;
+  });
+  bindPropInput(propBgHAlign, (el) => {
+    el.bg_h_align = propBgHAlign.value;
+  });
+  bindPropInput(propBgVAlign, (el) => {
+    el.bg_v_align = propBgVAlign.value;
+  });
+  if (propBgTransparentBtn) {
+    propBgTransparentBtn.addEventListener("click", () => {
+      const el = getSelected();
+      if (!el) return;
+      pushHistory();
+      el.bg_mode = "transparent";
+      renderElements();
+    });
+  }
+  if (propBgResetBtn) {
+    propBgResetBtn.addEventListener("click", () => {
+      const el = getSelected();
+      if (!el) return;
+      pushHistory();
+      el.bg_mode = "default";
+      el.bg_color = "#FFFFFF";
+      el.bg_opacity = 1;
+      el.bg_radius = 0;
+      el.bg_padding = 0;
+      el.bg_width = null;
+      el.bg_height = null;
+      el.bg_h_align = "center";
+      el.bg_v_align = "middle";
+      renderElements();
+    });
+  }
   if (tplSampleName) {
     tplSampleName.addEventListener("input", renderElements);
   }

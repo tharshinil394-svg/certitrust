@@ -187,6 +187,107 @@ class PreparedTemplate:
             self.base_pdf_bytes = buf.getvalue()
 
 
+def _draw_element_background(
+    c: canvas.Canvas,
+    page_h: float,
+    box_x: float,
+    box_y_top: float,
+    box_w: float,
+    box_h: float,
+    el: dict | None = None,
+    fallback_cover_color: colors.Color | None = None,
+) -> None:
+    """Draw element background using saved custom colour/opacity/radius/padding or default cover."""
+    el = el or {}
+    bg_mode = str(el.get("bg_mode") or "default").lower()
+    box_bottom = page_h - box_y_top - box_h
+
+    if bg_mode == "transparent":
+        return
+
+    if bg_mode == "default":
+        if fallback_cover_color is not None:
+            inset_x = 5.0
+            inset_y = 4.0
+            c.saveState()
+            c.setFillColor(fallback_cover_color)
+            c.rect(
+                box_x + inset_x,
+                box_bottom + inset_y,
+                max(1.0, box_w - 2 * inset_x),
+                max(1.0, box_h - 2 * inset_y),
+                fill=1,
+                stroke=0,
+            )
+            c.restoreState()
+        return
+
+    # bg_mode == "custom"
+    bg_hex = str(el.get("bg_color") or "").strip()
+    if not bg_hex:
+        return
+
+    try:
+        opacity = min(1.0, max(0.0, float(el.get("bg_opacity", 1.0))))
+    except (TypeError, ValueError):
+        opacity = 1.0
+    if opacity <= 0.0:
+        return
+
+    try:
+        radius = min(40.0, max(0.0, float(el.get("bg_radius", 0.0))))
+    except (TypeError, ValueError):
+        radius = 0.0
+    try:
+        padding = min(30.0, max(0.0, float(el.get("bg_padding", 0.0))))
+    except (TypeError, ValueError):
+        padding = 0.0
+
+    custom_w = el.get("bg_width")
+    custom_h = el.get("bg_height")
+    draw_w = float(custom_w) if custom_w not in (None, "", 0, "0") else (box_w + 2.0 * padding)
+    draw_h = float(custom_h) if custom_h not in (None, "", 0, "0") else (box_h + 2.0 * padding)
+    draw_w = max(2.0, draw_w)
+    draw_h = max(2.0, draw_h)
+
+    h_align = str(el.get("bg_h_align") or "center").lower()
+    v_align = str(el.get("bg_v_align") or "middle").lower()
+
+    if custom_w not in (None, "", 0, "0"):
+        if h_align == "left":
+            draw_x = box_x - padding
+        elif h_align == "right":
+            draw_x = box_x + box_w + padding - draw_w
+        else:
+            draw_x = box_x + (box_w - draw_w) / 2.0
+    else:
+        draw_x = box_x - padding
+
+    if custom_h not in (None, "", 0, "0"):
+        if v_align == "top":
+            draw_y = box_bottom + box_h + padding - draw_h
+        elif v_align == "bottom":
+            draw_y = box_bottom - padding
+        else:
+            draw_y = box_bottom + (box_h - draw_h) / 2.0
+    else:
+        draw_y = box_bottom - padding
+
+    c.saveState()
+    try:
+        c.setFillColor(colors.HexColor(bg_hex))
+    except Exception:
+        c.restoreState()
+        return
+    if hasattr(c, "setFillAlpha"):
+        c.setFillAlpha(opacity)
+    if radius > 0.0:
+        c.roundRect(draw_x, draw_y, draw_w, draw_h, min(radius, draw_w / 2.0, draw_h / 2.0), fill=1, stroke=0)
+    else:
+        c.rect(draw_x, draw_y, draw_w, draw_h, fill=1, stroke=0)
+    c.restoreState()
+
+
 def _draw_text_element(
     c: canvas.Canvas,
     page_w: float,
@@ -203,6 +304,7 @@ def _draw_text_element(
     align: str,
     auto_shrink: bool,
     cover_bg_color: colors.Color | None = None,
+    el_config: dict | None = None,
 ) -> None:
     rl_font = FONT_STYLE_MAP.get(
         (font_family, (font_weight or "normal").lower()),
@@ -218,22 +320,24 @@ def _draw_text_element(
     )
 
     box_bottom = page_h - box_y_top - box_h
-    baseline_y = box_bottom + (box_h - actual_size) / 2.0 + actual_size * 0.18
+    v_align = str((el_config or {}).get("bg_v_align") or "middle").lower()
+    if v_align == "top":
+        baseline_y = box_bottom + box_h - actual_size - 2.0
+    elif v_align == "bottom":
+        baseline_y = box_bottom + actual_size * 0.25 + 2.0
+    else:
+        baseline_y = box_bottom + (box_h - actual_size) / 2.0 + actual_size * 0.18
 
-    if cover_bg_color is not None:
-        inset_x = 5.0
-        inset_y = 4.0
-        c.saveState()
-        c.setFillColor(cover_bg_color)
-        c.rect(
-            box_x + inset_x,
-            box_bottom + inset_y,
-            max(1.0, box_w - 2 * inset_x),
-            max(1.0, box_h - 2 * inset_y),
-            fill=1,
-            stroke=0,
-        )
-        c.restoreState()
+    _draw_element_background(
+        c=c,
+        page_h=page_h,
+        box_x=box_x,
+        box_y_top=box_y_top,
+        box_w=box_w,
+        box_h=box_h,
+        el=el_config,
+        fallback_cover_color=cover_bg_color,
+    )
 
     try:
         c.setFillColor(colors.HexColor(font_color))
@@ -278,6 +382,16 @@ def _draw_template_overlay(
                 qr_size = min(box_w, box_h)
                 qr_x = box_x + (box_w - qr_size) / 2.0
                 qr_y = page_h - box_y_top - qr_size - (box_h - qr_size) / 2.0
+                _draw_element_background(
+                    c=c,
+                    page_h=page_h,
+                    box_x=box_x,
+                    box_y_top=box_y_top,
+                    box_w=box_w,
+                    box_h=box_h,
+                    el=el,
+                    fallback_cover_color=None,
+                )
                 _draw_vector_qr(c, verification_url, qr_x, qr_y, qr_size)
                 continue
 
@@ -287,6 +401,9 @@ def _draw_template_overlay(
             elif el_type == "certificate_id":
                 text_val = cert_data["certificate_id"]
                 bg_col = prepared.bg_colors.get(el.get("id", el_type))
+            elif el_type == "certificate_type":
+                text_val = cert_data.get("category", "Participation")
+                bg_col = None
             elif el_type == "issue_date":
                 text_val = cert_data.get("issue_date", "")
                 bg_col = None
@@ -322,6 +439,7 @@ def _draw_template_overlay(
                 align=(el.get("text_align") or "center").lower(),
                 auto_shrink=bool(el.get("auto_shrink", el_type == "participant_name")),
                 cover_bg_color=bg_col,
+                el_config=el,
             )
         return
 

@@ -473,3 +473,162 @@ def test_editor_visibility_lifecycle_and_jpg_upload(tpl_client):
 
     # 5. /verify landing route redirects cleanly (no 404)
     assert tpl_client.get("/verify").status_code == 302
+
+
+def test_element_background_colors_and_pdf_rendering(tpl_client):
+    csrf = _login(tpl_client, "student_lead")
+
+    png_img = Image.new("RGB", (1200, 850), (255, 255, 255))
+    pbuf = BytesIO()
+    png_img.save(pbuf, format="PNG")
+    up = tpl_client.post(
+        "/admin/api/templates/upload",
+        headers={"X-CSRF-Token": csrf},
+        data={"template_file": (BytesIO(pbuf.getvalue()), "bg_test.png")},
+        content_type="multipart/form-data",
+    )
+    assert up.status_code == 201
+
+    elements_with_bg = [
+        {
+            "id": "el_name",
+            "type": "participant_name",
+            "label": "Participant Name",
+            "nx": 0.20,
+            "ny": 0.35,
+            "nw": 0.60,
+            "nh": 0.08,
+            "font_family": "Helvetica",
+            "font_weight": "bold",
+            "font_size": 26,
+            "font_color": "#0F2942",
+            "text_align": "center",
+            "auto_shrink": True,
+            "bg_mode": "custom",
+            "bg_color": "#DCEEFF",
+            "bg_opacity": 0.9,
+            "bg_radius": 6,
+            "bg_padding": 4,
+            "bg_h_align": "center",
+            "bg_v_align": "middle",
+        },
+        {
+            "id": "el_cid",
+            "type": "certificate_id",
+            "label": "Certificate ID",
+            "nx": 0.30,
+            "ny": 0.55,
+            "nw": 0.40,
+            "nh": 0.06,
+            "font_family": "Courier",
+            "font_weight": "bold",
+            "font_size": 14,
+            "font_color": "#0F2942",
+            "text_align": "center",
+            "auto_shrink": True,
+            "bg_mode": "custom",
+            "bg_color": "#FFF0B3",
+            "bg_opacity": 1.0,
+            "bg_radius": 4,
+            "bg_padding": 2,
+        },
+        {
+            "id": "el_type",
+            "type": "certificate_type",
+            "label": "Certificate Type",
+            "nx": 0.30,
+            "ny": 0.46,
+            "nw": 0.40,
+            "nh": 0.06,
+            "font_family": "Helvetica",
+            "font_weight": "bold",
+            "font_size": 14,
+            "font_color": "#0F2942",
+            "text_align": "center",
+            "auto_shrink": True,
+            "bg_mode": "custom",
+            "bg_color": "#DFF5E1",
+            "bg_opacity": 0.85,
+            "bg_radius": 8,
+            "bg_padding": 3,
+        },
+        {
+            "id": "el_date",
+            "type": "issue_date",
+            "label": "Issue Date",
+            "nx": 0.10,
+            "ny": 0.82,
+            "nw": 0.25,
+            "nh": 0.05,
+            "font_family": "Helvetica",
+            "font_weight": "normal",
+            "font_size": 12,
+            "font_color": "#0F2942",
+            "text_align": "left",
+            "auto_shrink": True,
+            "bg_mode": "transparent",
+        },
+        {
+            "id": "el_qr",
+            "type": "qr_code",
+            "label": "QR Code",
+            "nx": 0.78,
+            "ny": 0.75,
+            "nw": 0.12,
+            "nh": 0.16,
+            "bg_mode": "custom",
+            "bg_color": "#FFFFFF",
+            "bg_opacity": 1.0,
+            "bg_radius": 4,
+            "bg_padding": 4,
+        },
+    ]
+
+    save_resp = tpl_client.post(
+        "/admin/api/templates/placement",
+        headers={"X-CSRF-Token": csrf},
+        json={"elements": elements_with_bg},
+    )
+    assert save_resp.status_code == 200
+
+    # Verify saved background settings persist on reload
+    restored = tpl_client.get("/admin/api/templates/layout").get_json()["template"]["elements"]
+    by_id = {e["id"]: e for e in restored}
+    assert by_id["el_name"]["bg_mode"] == "custom"
+    assert by_id["el_name"]["bg_color"] == "#DCEEFF"
+    assert by_id["el_cid"]["bg_color"] == "#FFF0B3"
+    assert by_id["el_type"]["bg_color"] == "#DFF5E1"
+    assert by_id["el_date"]["bg_mode"] == "transparent"
+    assert by_id["el_qr"]["bg_color"] == "#FFFFFF"
+
+    # Generate PDF and verify text + background colours are present in PDF
+    batch_resp = tpl_client.post(
+        "/admin/api/generate/batch",
+        headers={"X-CSRF-Token": csrf},
+        json={
+            "records": [
+                {
+                    "participant_name": "Divya Krishnan",
+                    "participant_email": "divya.bg@janus2027.edu",
+                    "certificate_type": "Winner",
+                }
+            ]
+        },
+    )
+    assert batch_resp.status_code == 201
+    cert = batch_resp.get_json()["certificates"][0]
+    dl = tpl_client.get(cert["download_url"])
+    assert dl.status_code == 200
+    assert dl.data.startswith(b"%PDF-")
+
+    reader = PdfReader(BytesIO(dl.data))
+    extracted = reader.pages[0].extract_text()
+    assert "Divya Krishnan" in extracted
+    assert cert["certificate_id"] in extracted
+    assert "Winner" in extracted
+
+    # Inspect PDF content stream for #DCEEFF (0.8627 0.9333 1) & #FFF0B3 (1 0.9412 0.702)
+    stream_text = reader.pages[0].get_contents().get_data().decode("latin1", errors="ignore")
+    assert "0.8627" in stream_text or "0.862745" in stream_text
+    assert "0.7019" in stream_text or "0.702" in stream_text
+    assert tpl_client.get(f"/api/verify/{cert['certificate_id']}").get_json()["status"] == "VALID"
