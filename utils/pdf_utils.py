@@ -10,7 +10,7 @@ from reportlab.lib.utils import ImageReader
 from reportlab.pdfbase.pdfmetrics import stringWidth
 from reportlab.pdfgen import canvas
 
-from utils.qr_utils import generate_qr_buffer
+from utils.qr_utils import get_qr_matrix
 
 NAVY = colors.HexColor("#0F2942")
 LIGHT_BLUE = colors.HexColor("#2563EB")
@@ -55,6 +55,138 @@ def _resolve_font_size(
     return size
 
 
+def _draw_vector_qr(
+    c: canvas.Canvas, data: str, x: float, y: float, size: float
+) -> None:
+    """Draw a crisp vector QR code directly on a ReportLab canvas without PNG encode/decode."""
+    matrix = get_qr_matrix(data)
+    n = len(matrix)
+    if n == 0:
+        return
+    cell = size / n
+    c.saveState()
+    c.setFillColor(colors.white)
+    c.rect(x, y, size, size, fill=1, stroke=0)
+    c.setFillColor(NAVY)
+    for r_idx, row in enumerate(matrix):
+        # ReportLab Y increases upward; row 0 is at the top of the QR code
+        ry = y + size - (r_idx + 1) * cell
+        c_idx = 0
+        while c_idx < n:
+            if row[c_idx]:
+                run_start = c_idx
+                while c_idx < n and row[c_idx]:
+                    c_idx += 1
+                c.rect(x + run_start * cell, ry, (c_idx - run_start) * cell, cell, fill=1, stroke=0)
+            else:
+                c_idx += 1
+    c.restoreState()
+
+
+def _sample_box_bg_color(
+    tpl: dict,
+    box_x: float,
+    box_y_top: float,
+    box_w: float,
+    box_h: float,
+    page_w: float,
+    page_h: float,
+) -> colors.Color:
+    """Sample interior background color for a text box from a PNG/JPG template."""
+    tpl_path = tpl.get("file_path")
+    if tpl_path and tpl.get("file_type", "").lower() in ("png", "jpg") and os.path.exists(tpl_path):
+        try:
+            with Image.open(tpl_path) as im:
+                rgb = im.convert("RGB")
+                sample_pts = [
+                    (box_x + 8.0, box_y_top + box_h * 0.5),
+                    (box_x + box_w - 8.0, box_y_top + box_h * 0.5),
+                    (box_x + box_w * 0.5, box_y_top + 6.0),
+                ]
+                samples = []
+                for sx, sy in sample_pts:
+                    px_x = min(rgb.width - 1, max(0, int(sx / page_w * rgb.width)))
+                    px_y = min(rgb.height - 1, max(0, int(sy / page_h * rgb.height)))
+                    samples.append(rgb.getpixel((px_x, px_y)))
+                samples.sort(key=lambda c3: sum(c3))
+                r, g, b = samples[1]
+                return colors.Color(r / 255.0, g / 255.0, b / 255.0)
+        except Exception:
+            pass
+    return colors.white
+
+
+class PreparedTemplate:
+    """Pre-compiled template PDF + pre-sampled box colors for fast bulk generation."""
+
+    def __init__(self, tpl: dict):
+        self.tpl = tpl
+        self.file_path = tpl["file_path"]
+        self.file_type = tpl["file_type"].lower()
+        self.page_w = float(tpl["page_width_pt"])
+        self.page_h = float(tpl["page_height_pt"])
+
+        # Parse layout elements once
+        self.elements = None
+        layout_raw = tpl.get("layout_json")
+        if layout_raw:
+            try:
+                parsed = json.loads(layout_raw) if isinstance(layout_raw, str) else layout_raw
+                if isinstance(parsed, list) and len(parsed) > 0:
+                    self.elements = parsed
+            except (ValueError, TypeError):
+                self.elements = None
+
+        # Pre-sample background colors once for all covered elements
+        self.bg_colors: dict[str, colors.Color] = {}
+        if self.elements is not None:
+            for el in self.elements:
+                el_type = el.get("type")
+                if el_type in ("participant_name", "certificate_id"):
+                    nx = float(el.get("nx", 0.1))
+                    ny = float(el.get("ny", 0.1))
+                    nw = max(0.02, float(el.get("nw", 0.2)))
+                    nh = max(0.02, float(el.get("nh", 0.08)))
+                    self.bg_colors[el.get("id", el_type)] = _sample_box_bg_color(
+                        tpl,
+                        nx * self.page_w,
+                        ny * self.page_h,
+                        nw * self.page_w,
+                        nh * self.page_h,
+                        self.page_w,
+                        self.page_h,
+                    )
+        else:
+            self.bg_colors["legacy_name"] = _sample_box_bg_color(
+                tpl,
+                float(tpl.get("name_x", 170.0)),
+                float(tpl.get("name_y", 250.0)),
+                max(40.0, float(tpl.get("name_width", 500.0))),
+                max(16.0, float(tpl.get("name_height", 56.0))),
+                self.page_w,
+                self.page_h,
+            )
+
+        # Pre-render base template into a 1-page PDF byte buffer once per batch
+        if self.file_type == "pdf":
+            with open(self.file_path, "rb") as f:
+                self.base_pdf_bytes = f.read()
+        else:
+            buf = BytesIO()
+            c = canvas.Canvas(buf, pagesize=(self.page_w, self.page_h))
+            c.drawImage(
+                ImageReader(self.file_path),
+                0,
+                0,
+                width=self.page_w,
+                height=self.page_h,
+                preserveAspectRatio=False,
+            )
+            c.showPage()
+            c.save()
+            self.base_pdf_bytes = buf.getvalue()
+
+
 def _draw_text_element(
     c: canvas.Canvas,
     page_w: float,
@@ -70,7 +202,7 @@ def _draw_text_element(
     font_color: str,
     align: str,
     auto_shrink: bool,
-    cover_bg_from_tpl: dict | None = None,
+    cover_bg_color: colors.Color | None = None,
 ) -> None:
     rl_font = FONT_STYLE_MAP.get(
         (font_family, (font_weight or "normal").lower()),
@@ -88,34 +220,11 @@ def _draw_text_element(
     box_bottom = page_h - box_y_top - box_h
     baseline_y = box_bottom + (box_h - actual_size) / 2.0 + actual_size * 0.18
 
-    if cover_bg_from_tpl:
-        bg_color = colors.white
-        tpl_path = cover_bg_from_tpl.get("file_path")
-        if tpl_path and cover_bg_from_tpl.get("file_type", "").lower() in ("png", "jpg") and os.path.exists(tpl_path):
-            try:
-                with Image.open(tpl_path) as im:
-                    rgb = im.convert("RGB")
-                    # Sample interior edge pixels (avoiding borders) and pick the darker/median tone
-                    sample_pts = [
-                        (box_x + 8.0, box_y_top + box_h * 0.5),
-                        (box_x + box_w - 8.0, box_y_top + box_h * 0.5),
-                        (box_x + box_w * 0.5, box_y_top + 6.0),
-                    ]
-                    samples = []
-                    for sx, sy in sample_pts:
-                        px_x = min(rgb.width - 1, max(0, int(sx / page_w * rgb.width)))
-                        px_y = min(rgb.height - 1, max(0, int(sy / page_h * rgb.height)))
-                        samples.append(rgb.getpixel((px_x, px_y)))
-                    samples.sort(key=lambda c3: sum(c3))
-                    r, g, b = samples[1]
-                    bg_color = colors.Color(r / 255.0, g / 255.0, b / 255.0)
-            except Exception:
-                bg_color = colors.white
-
+    if cover_bg_color is not None:
         inset_x = 5.0
         inset_y = 4.0
         c.saveState()
-        c.setFillColor(bg_color)
+        c.setFillColor(cover_bg_color)
         c.rect(
             box_x + inset_x,
             box_bottom + inset_y,
@@ -146,19 +255,11 @@ def _draw_template_overlay(
     page_h: float,
     cert_data: dict,
     verification_url: str,
-    tpl: dict,
+    prepared: PreparedTemplate,
     event_name: str = "JANUS 2027",
 ) -> None:
-    """Draw all configured dynamic elements (or legacy name + QR) onto the template."""
-    layout_raw = tpl.get("layout_json")
-    elements = None
-    if layout_raw:
-        try:
-            parsed = json.loads(layout_raw) if isinstance(layout_raw, str) else layout_raw
-            if isinstance(parsed, list) and len(parsed) > 0:
-                elements = parsed
-        except (ValueError, TypeError):
-            elements = None
+    """Draw all configured dynamic elements (or legacy name + QR) onto the overlay canvas."""
+    elements = prepared.elements
 
     if elements is not None:
         for el in elements:
@@ -177,21 +278,18 @@ def _draw_template_overlay(
                 qr_size = min(box_w, box_h)
                 qr_x = box_x + (box_w - qr_size) / 2.0
                 qr_y = page_h - box_y_top - qr_size - (box_h - qr_size) / 2.0
-                c.setFillColor(colors.white)
-                c.rect(qr_x - 2.0, qr_y - 2.0, qr_size + 4.0, qr_size + 4.0, fill=1, stroke=0)
-                qr_buf = generate_qr_buffer(verification_url)
-                c.drawImage(ImageReader(qr_buf), qr_x, qr_y, width=qr_size, height=qr_size)
+                _draw_vector_qr(c, verification_url, qr_x, qr_y, qr_size)
                 continue
 
             if el_type == "participant_name":
                 text_val = cert_data["participant_name"]
-                cover_tpl = tpl
+                bg_col = prepared.bg_colors.get(el.get("id", el_type))
             elif el_type == "certificate_id":
                 text_val = cert_data["certificate_id"]
-                cover_tpl = tpl
+                bg_col = prepared.bg_colors.get(el.get("id", el_type))
             elif el_type == "issue_date":
                 text_val = cert_data.get("issue_date", "")
-                cover_tpl = None
+                bg_col = None
             elif el_type == "custom_text":
                 raw_txt = str(el.get("text_template") or "")
                 text_val = (
@@ -201,7 +299,7 @@ def _draw_template_overlay(
                     .replace("{{category}}", cert_data.get("category", "Participation"))
                     .replace("{{event_name}}", event_name)
                 )
-                cover_tpl = None
+                bg_col = None
             else:
                 continue
 
@@ -223,11 +321,12 @@ def _draw_template_overlay(
                 font_color=el.get("font_color", "#0F2942"),
                 align=(el.get("text_align") or "center").lower(),
                 auto_shrink=bool(el.get("auto_shrink", el_type == "participant_name")),
-                cover_bg_from_tpl=cover_tpl,
+                cover_bg_color=bg_col,
             )
         return
 
     # Legacy single-name + bottom-right QR fallback
+    tpl = prepared.tpl
     _draw_text_element(
         c=c,
         page_w=page_w,
@@ -243,10 +342,9 @@ def _draw_template_overlay(
         font_color=tpl.get("font_color") or "#0F2942",
         align=(tpl.get("text_align") or "center").lower(),
         auto_shrink=bool(tpl.get("auto_shrink", True)),
-        cover_bg_from_tpl=tpl,
+        cover_bg_color=prepared.bg_colors.get("legacy_name"),
     )
 
-    # Embed unique QR code and Certificate ID neatly in bottom-right corner
     qr_size = min(64.0, page_h * 0.12)
     margin = 18.0
     qr_x = page_w - margin - qr_size
@@ -256,58 +354,41 @@ def _draw_template_overlay(
     c.setStrokeColor(BORDER_GRAY)
     c.setLineWidth(0.6)
     c.roundRect(qr_x - 4.0, qr_y - 12.0, qr_size + 8.0, qr_size + 16.0, 4, fill=1, stroke=1)
-
-    qr_buf = generate_qr_buffer(verification_url)
-    c.drawImage(ImageReader(qr_buf), qr_x, qr_y, width=qr_size, height=qr_size)
+    _draw_vector_qr(c, verification_url, qr_x, qr_y, qr_size)
 
     c.setFillColor(NAVY)
     c.setFont("Helvetica-Bold", 6.8)
     c.drawCentredString(qr_x + qr_size / 2.0, qr_y - 8.5, cert_data["certificate_id"])
 
 
-def _generate_from_custom_template(
+def _generate_from_prepared_template(
     cert_data: dict,
     verification_url: str,
     output_path: str,
-    tpl: dict,
+    prepared: PreparedTemplate,
     event_name: str = "JANUS 2027",
 ) -> str:
-    """Preserve uploaded PDF/PNG/JPG template and overlay configured participant name & QR."""
-    file_path = tpl["file_path"]
-    file_type = tpl["file_type"].lower()
-    page_w = float(tpl["page_width_pt"])
-    page_h = float(tpl["page_height_pt"])
-
-    if file_type == "pdf":
-        overlay_buf = BytesIO()
-        oc = canvas.Canvas(overlay_buf, pagesize=(page_w, page_h))
-        _draw_template_overlay(oc, page_w, page_h, cert_data, verification_url, tpl, event_name=event_name)
-        oc.showPage()
-        oc.save()
-        overlay_buf.seek(0)
-
-        overlay_reader = PdfReader(overlay_buf)
-        writer = PdfWriter(clone_from=file_path)
-        base_page = writer.pages[0]
-        base_page.merge_page(overlay_reader.pages[0])
-        with open(output_path, "wb") as f:
-            writer.write(f)
-        return output_path
-
-    # PNG / JPG template
-    c = canvas.Canvas(output_path, pagesize=(page_w, page_h))
-    c.setTitle(f"CertiTrust Certificate - {cert_data['certificate_id']}")
-    c.drawImage(
-        ImageReader(file_path),
-        0,
-        0,
-        width=page_w,
-        height=page_h,
-        preserveAspectRatio=False,
+    """Merge a lightweight vector overlay onto the pre-rendered template PDF."""
+    overlay_buf = BytesIO()
+    oc = canvas.Canvas(overlay_buf, pagesize=(prepared.page_w, prepared.page_h))
+    _draw_template_overlay(
+        oc,
+        prepared.page_w,
+        prepared.page_h,
+        cert_data,
+        verification_url,
+        prepared,
+        event_name=event_name,
     )
-    _draw_template_overlay(c, page_w, page_h, cert_data, verification_url, tpl, event_name=event_name)
-    c.showPage()
-    c.save()
+    oc.showPage()
+    oc.save()
+    overlay_buf.seek(0)
+
+    overlay_reader = PdfReader(overlay_buf)
+    writer = PdfWriter(clone_from=BytesIO(prepared.base_pdf_bytes))
+    writer.pages[0].merge_page(overlay_reader.pages[0])
+    with open(output_path, "wb") as f:
+        writer.write(f)
     return output_path
 
 
@@ -317,16 +398,27 @@ def generate_certificate_pdf(
     verification_url: str,
     output_path: str,
     template_config: dict | None = None,
+    prepared_template: PreparedTemplate | None = None,
 ) -> str:
-    """Render a landscape PDF certificate using custom template or built-in design."""
+    """Render a landscape PDF certificate using prepared template, custom template, or built-in design."""
     os.makedirs(os.path.dirname(output_path), exist_ok=True)
 
-    if template_config and os.path.exists(template_config.get("file_path", "")):
-        return _generate_from_custom_template(
+    if prepared_template is not None:
+        return _generate_from_prepared_template(
             cert_data=cert_data,
             verification_url=verification_url,
             output_path=output_path,
-            tpl=template_config,
+            prepared=prepared_template,
+            event_name=event_name,
+        )
+
+    if template_config and os.path.exists(template_config.get("file_path", "")):
+        prepared = PreparedTemplate(template_config)
+        return _generate_from_prepared_template(
+            cert_data=cert_data,
+            verification_url=verification_url,
+            output_path=output_path,
+            prepared=prepared,
             event_name=event_name,
         )
 
@@ -487,12 +579,10 @@ def generate_certificate_pdf(
     c.setFont("Helvetica", 8.5)
     c.drawCentredString(center_x, bottom_y + 3 * mm, f"{event_name} | CertiTrust")
 
-    # Right: QR Code
-    qr_buf = generate_qr_buffer(verification_url)
-    qr_img = ImageReader(qr_buf)
+    # Right: QR Code (crisp vector)
     qr_size = 28 * mm
     qr_x = page_w - inner_margin - 10 * mm - qr_size
-    c.drawImage(qr_img, qr_x, bottom_y + 2 * mm, width=qr_size, height=qr_size)
+    _draw_vector_qr(c, verification_url, qr_x, bottom_y + 2 * mm, qr_size)
 
     c.setFillColor(TEXT_MUTED)
     c.setFont("Helvetica", 7.5)

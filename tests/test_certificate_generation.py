@@ -197,3 +197,98 @@ def test_400_participants_end_to_end(gen_client):
     assert zip_resp.status_code == 200
     with zipfile.ZipFile(BytesIO(zip_resp.data), "r") as zf:
         assert len(zf.namelist()) == 400
+
+
+def test_persistent_generation_job_and_retry(gen_client):
+    csrf = _login_admin(gen_client)
+
+    records = [
+        {"participant_name": "Kiran Rao", "participant_email": "kiran@college.edu", "certificate_type": "Participation"},
+        {"participant_name": "Meera Nair", "participant_email": "meera@college.edu", "certificate_type": "Winner"},
+        {"participant_name": "Vikram Das", "participant_email": "vikram@college.edu", "certificate_type": "Runner-Up"},
+    ]
+
+    create_resp = gen_client.post(
+        "/admin/api/generate/jobs",
+        headers={"X-CSRF-Token": csrf},
+        json={"records": records},
+    )
+    assert create_resp.status_code == 201
+    job_id = create_resp.get_json()["job_id"]
+
+    status_resp = gen_client.get(f"/admin/api/generate/jobs/{job_id}")
+    assert status_resp.status_code == 200
+    assert status_resp.get_json()["status"] == "running"
+    assert status_resp.get_json()["total_count"] == 3
+
+    # Chunk 1: 2 of 3
+    p1 = gen_client.post(
+        f"/admin/api/generate/jobs/{job_id}/process",
+        headers={"X-CSRF-Token": csrf},
+        json={"chunk_size": 2},
+    )
+    assert p1.status_code == 200
+    d1 = p1.get_json()
+    assert d1["processed_count"] == 2
+    assert d1["remaining_count"] == 1
+    assert d1["success_count"] == 2
+    assert d1["status"] == "running"
+
+    # Chunk 2: remaining 1 of 3
+    p2 = gen_client.post(
+        f"/admin/api/generate/jobs/{job_id}/process",
+        headers={"X-CSRF-Token": csrf},
+        json={"chunk_size": 2},
+    )
+    assert p2.status_code == 200
+    d2 = p2.get_json()
+    assert d2["processed_count"] == 3
+    assert d2["remaining_count"] == 0
+    assert d2["success_count"] == 3
+    assert d2["progress_percent"] == 100
+    assert d2["status"] == "completed"
+    assert len(d2["new_certificates"]) == 1
+
+    final_job = gen_client.get(f"/admin/api/generate/jobs/{job_id}").get_json()
+    assert len(final_job["certificates"]) == 3
+
+    for cert in final_job["certificates"]:
+        assert gen_client.get(f"/api/verify/{cert['certificate_id']}").get_json()["status"] == "VALID"
+        assert gen_client.get(cert["download_url"]).data.startswith(b"%PDF-")
+
+    # Retry failed-only records without regenerating successful ones
+    with gen_client.app.app_context():
+        db = get_db()
+        db.execute(
+            """
+            INSERT INTO generation_jobs (
+                job_id, admin_id, total_count, processed_count, success_count, failed_count,
+                status, records_json, results_json, errors_json
+            )
+            VALUES (?, 1, 2, 2, 1, 1, 'completed_with_errors', '[]', '[]', ?)
+            """,
+            (
+                "JOB-RETRYTEST1",
+                '[{"participant_name":"Sneha Iyer","participant_email":"sneha@college.edu","certificate_type":"Participation","error":"Simulated failure"}]',
+            ),
+        )
+        db.commit()
+
+    retry_resp = gen_client.post(
+        "/admin/api/generate/jobs/JOB-RETRYTEST1/retry",
+        headers={"X-CSRF-Token": csrf},
+    )
+    assert retry_resp.status_code == 201
+    retry_data = retry_resp.get_json()
+    assert retry_data["total_count"] == 1
+
+    retry_proc = gen_client.post(
+        f"/admin/api/generate/jobs/{retry_data['retry_job_id']}/process",
+        headers={"X-CSRF-Token": csrf},
+        json={"chunk_size": 25},
+    )
+    assert retry_proc.status_code == 200
+    rp = retry_proc.get_json()
+    assert rp["success_count"] == 1
+    assert rp["status"] == "completed"
+    assert rp["new_certificates"][0]["participant_name"] == "Sneha Iyer"

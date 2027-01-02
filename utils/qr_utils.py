@@ -4,6 +4,19 @@ import qrcode
 from qrcode.constants import ERROR_CORRECT_M
 
 
+def get_qr_matrix(data: str) -> list[list[bool]]:
+    """Return a compact 2D boolean matrix for fast vector QR rendering in PDFs."""
+    qr = qrcode.QRCode(
+        version=None,
+        error_correction=ERROR_CORRECT_M,
+        box_size=1,
+        border=2,
+    )
+    qr.add_data(data)
+    qr.make(fit=True)
+    return qr.get_matrix()
+
+
 def generate_qr_buffer(data: str) -> BytesIO:
     """Generate a QR code PNG image in memory for embedding in PDFs or responses."""
     qr = qrcode.QRCode(

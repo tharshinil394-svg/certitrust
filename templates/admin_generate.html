@@ -297,16 +297,29 @@
         Each certificate is digitally signed on the server and embedded with a unique verification QR code.
       </p>
     </div>
-    <a href="#" class="btn btn-primary hidden" id="download-zip-btn">
-      Download All as ZIP
-    </a>
+    <div class="upload-actions">
+      <button type="button" class="btn btn-outline btn-sm hidden" id="retry-failed-btn">
+        Retry Failed
+      </button>
+      <a href="#" class="btn btn-primary hidden" id="download-zip-btn">
+        Download All as ZIP
+      </a>
+    </div>
   </div>
+
+  <p class="panel-sub" id="gen-status-text" style="margin-bottom: 8px; font-weight: 600; color: var(--navy);">
+    Preparing generation...
+  </p>
 
   <div class="progress-track">
     <div class="progress-fill" id="gen-progress-bar" style="width: 0%;"></div>
   </div>
 
-  <div class="upload-stats-grid" style="margin-bottom: 16px;">
+  <div class="upload-stats-grid" style="margin-bottom: 16px; grid-template-columns: repeat(4, minmax(0, 1fr));">
+    <div class="mini-stat">
+      <span class="mini-label">Remaining</span>
+      <strong id="gen-remaining-count">0</strong>
+    </div>
     <div class="mini-stat mini-valid">
       <span class="mini-label">Successful Certificates</span>
       <strong id="gen-success-count">0</strong>

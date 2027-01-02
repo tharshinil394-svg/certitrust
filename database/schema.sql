@@ -129,6 +129,24 @@ CREATE TABLE IF NOT EXISTS certificate_templates (
     FOREIGN KEY (updated_by) REFERENCES admins(id) ON DELETE SET NULL
 );
 
+-- 7. Persistent certificate generation jobs (survives worker restarts)
+CREATE TABLE IF NOT EXISTS generation_jobs (
+    id INTEGER PRIMARY KEY AUTOINCREMENT,
+    job_id TEXT NOT NULL UNIQUE,
+    admin_id INTEGER,
+    total_count INTEGER NOT NULL DEFAULT 0,
+    processed_count INTEGER NOT NULL DEFAULT 0,
+    success_count INTEGER NOT NULL DEFAULT 0,
+    failed_count INTEGER NOT NULL DEFAULT 0,
+    status TEXT NOT NULL DEFAULT 'pending' CHECK (status IN ('pending', 'running', 'completed', 'completed_with_errors', 'failed')),
+    records_json TEXT NOT NULL,
+    results_json TEXT NOT NULL DEFAULT '[]',
+    errors_json TEXT NOT NULL DEFAULT '[]',
+    created_at TIMESTAMP NOT NULL DEFAULT CURRENT_TIMESTAMP,
+    updated_at TIMESTAMP NOT NULL DEFAULT CURRENT_TIMESTAMP,
+    FOREIGN KEY (admin_id) REFERENCES admins(id) ON DELETE SET NULL
+);
+
 -- Indexes for fast lookup and verification
 CREATE INDEX IF NOT EXISTS idx_certificates_certificate_id ON certificates(certificate_id);
 CREATE INDEX IF NOT EXISTS idx_certificates_email ON certificates(participant_email);

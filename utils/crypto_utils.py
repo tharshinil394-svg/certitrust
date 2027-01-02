@@ -164,16 +164,27 @@ def compute_payload_hash(
     return hashlib.sha256(canonical.encode("utf-8")).hexdigest()
 
 
-def sign_payload_hash(payload_hash: str, private_key_path: str) -> str:
-    """Sign a SHA-256 payload hash using the server-side Ed25519 private key."""
+def load_private_key(private_key_path: str) -> ed25519.Ed25519PrivateKey:
+    """Load an Ed25519 private key from disk once for batch reuse."""
     with open(private_key_path, "rb") as f:
         private_key = serialization.load_pem_private_key(f.read(), password=None)
-
     if not isinstance(private_key, ed25519.Ed25519PrivateKey):
         raise ValueError("Loaded private key is not an Ed25519 key.")
+    return private_key
 
+
+def sign_payload_hash_with_key(
+    payload_hash: str, private_key: ed25519.Ed25519PrivateKey
+) -> str:
+    """Sign a SHA-256 payload hash using an already-loaded Ed25519 private key."""
     signature = private_key.sign(payload_hash.encode("utf-8"))
     return base64.b64encode(signature).decode("ascii")
+
+
+def sign_payload_hash(payload_hash: str, private_key_path: str) -> str:
+    """Sign a SHA-256 payload hash using the server-side Ed25519 private key."""
+    private_key = load_private_key(private_key_path)
+    return sign_payload_hash_with_key(payload_hash, private_key)
 
 
 def verify_signature(

@@ -41,13 +41,15 @@ from utils.crypto_utils import (
     ensure_keypair,
     generate_ed25519_keypair,
     generate_totp_secret,
+    load_private_key,
     sign_payload_hash,
+    sign_payload_hash_with_key,
     verify_signature,
     verify_signature_with_pem,
     verify_totp_code,
 )
 from utils.eraser_utils import apply_magic_eraser, decode_mask_data_url
-from utils.pdf_utils import generate_certificate_pdf
+from utils.pdf_utils import PreparedTemplate, generate_certificate_pdf
 from utils.qr_utils import generate_qr_buffer
 
 
@@ -2147,7 +2149,9 @@ def create_app(config_class=Config) -> Flask:
 
         issue_date = date.today().isoformat()
         active_key = _get_active_signing_key(app, db)
+        signing_key_obj = load_private_key(active_key["private_key_path"])
         active_template = _get_active_template(db)
+        prepared_tpl = PreparedTemplate(active_template) if active_template else None
         created_pdfs: list[Path] = []
         generated_certs: list[dict] = []
 
@@ -2163,9 +2167,7 @@ def create_app(config_class=Config) -> Flask:
                     issue_date=issue_date,
                     event_id=event_id,
                 )
-                signature = sign_payload_hash(
-                    payload_hash, active_key["private_key_path"]
-                )
+                signature = sign_payload_hash_with_key(payload_hash, signing_key_obj)
                 verify_url = (
                     f"{app.config['APP_BASE_URL'].rstrip('/')}/verify/{cert_id}"
                 )
@@ -2186,6 +2188,7 @@ def create_app(config_class=Config) -> Flask:
                     verification_url=verify_url,
                     output_path=str(pdf_path),
                     template_config=active_template,
+                    prepared_template=prepared_tpl,
                 )
                 created_pdfs.append(pdf_path)
 
@@ -2278,6 +2281,357 @@ def create_app(config_class=Config) -> Flask:
             }
         ), 201
 
+    @app.route("/admin/api/generate/jobs", methods=["POST"])
+    @admin_required
+    @role_required("student_admin", "admin", "super_admin")
+    def admin_create_generation_job():
+        """Create a persistent SQLite generation job for chunked timeout-safe execution."""
+        if not _validate_csrf():
+            return jsonify({"error": "Invalid or expired security token."}), 400
+
+        payload = request.get_json(silent=True) or {}
+        records = payload.get("records")
+        if not isinstance(records, list) or len(records) == 0:
+            return jsonify({"error": "No participant records provided."}), 400
+
+        raw_tuples = [
+            (
+                str(r.get("participant_name") or ""),
+                str(r.get("participant_email") or ""),
+                str(r.get("certificate_type") or ""),
+            )
+            for r in records
+        ]
+
+        db = get_db()
+        existing_emails = {
+            r["email"]
+            for r in db.execute(
+                "SELECT DISTINCT LOWER(participant_email) AS email FROM certificates"
+            ).fetchall()
+        }
+        validation = validate_participant_rows(raw_tuples, existing_emails)
+        if validation["invalid_count"] > 0:
+            return jsonify(
+                {
+                    "error": f"{validation['invalid_count']} invalid record(s) found. Fix all errors before generating.",
+                    "validation": validation,
+                }
+            ), 400
+
+        job_id = f"JOB-{secrets.token_hex(6).upper()}"
+        cleaned_records = [
+            {
+                "participant_name": r["participant_name"],
+                "participant_email": r["participant_email"],
+                "certificate_type": r["certificate_type"],
+            }
+            for r in validation["records"]
+        ]
+        db.execute(
+            """
+            INSERT INTO generation_jobs (
+                job_id, admin_id, total_count, processed_count, success_count, failed_count,
+                status, records_json, results_json, errors_json
+            )
+            VALUES (?, ?, ?, 0, 0, 0, 'running', ?, '[]', '[]')
+            """,
+            (job_id, g.admin["id"], len(cleaned_records), json.dumps(cleaned_records)),
+        )
+        _record_audit_log(
+            db,
+            g.admin["id"],
+            "GENERATION_JOB_CREATED",
+            "generation_job",
+            job_id,
+            f"Created generation job for {len(cleaned_records)} participant(s)",
+            request.remote_addr,
+        )
+        db.commit()
+        return jsonify(
+            {
+                "job_id": job_id,
+                "total_count": len(cleaned_records),
+                "processed_count": 0,
+                "remaining_count": len(cleaned_records),
+                "success_count": 0,
+                "failed_count": 0,
+                "progress_percent": 0,
+                "status": "running",
+            }
+        ), 201
+
+    @app.route("/admin/api/generate/jobs/<job_id>", methods=["GET"])
+    @admin_required
+    def admin_get_generation_job(job_id: str):
+        """Return persistent progress and results for a generation job."""
+        db = get_db()
+        job = db.execute(
+            "SELECT * FROM generation_jobs WHERE job_id = ?",
+            (job_id,),
+        ).fetchone()
+        if not job:
+            return jsonify({"error": "Generation job not found."}), 404
+
+        total = int(job["total_count"])
+        processed = int(job["processed_count"])
+        pct = round((processed / total) * 100) if total > 0 else 100
+        return jsonify(
+            {
+                "job_id": job["job_id"],
+                "total_count": total,
+                "processed_count": processed,
+                "remaining_count": max(0, total - processed),
+                "success_count": int(job["success_count"]),
+                "failed_count": int(job["failed_count"]),
+                "progress_percent": pct,
+                "status": job["status"],
+                "certificates": json.loads(job["results_json"] or "[]"),
+                "errors": json.loads(job["errors_json"] or "[]"),
+            }
+        ), 200
+
+    @app.route("/admin/api/generate/jobs/<job_id>/process", methods=["POST"])
+    @admin_required
+    @role_required("student_admin", "admin", "super_admin")
+    def admin_process_generation_job_chunk(job_id: str):
+        """Process the next chunk of a persistent generation job using PreparedTemplate."""
+        if not _validate_csrf():
+            return jsonify({"error": "Invalid or expired security token."}), 400
+
+        data = request.get_json(silent=True) or {}
+        try:
+            chunk_size = min(50, max(1, int(data.get("chunk_size", 25))))
+        except (TypeError, ValueError):
+            chunk_size = 25
+
+        db = get_db()
+        job = db.execute(
+            "SELECT * FROM generation_jobs WHERE job_id = ?",
+            (job_id,),
+        ).fetchone()
+        if not job:
+            return jsonify({"error": "Generation job not found."}), 404
+
+        all_records = json.loads(job["records_json"] or "[]")
+        results = json.loads(job["results_json"] or "[]")
+        errors = json.loads(job["errors_json"] or "[]")
+        start_idx = int(job["processed_count"])
+        total = len(all_records)
+
+        if start_idx >= total:
+            return jsonify(
+                {
+                    "job_id": job_id,
+                    "total_count": total,
+                    "processed_count": start_idx,
+                    "remaining_count": 0,
+                    "success_count": int(job["success_count"]),
+                    "failed_count": int(job["failed_count"]),
+                    "progress_percent": 100,
+                    "status": job["status"],
+                    "new_certificates": [],
+                    "errors": errors,
+                }
+            ), 200
+
+        event = _get_active_event(db)
+        event_id = event["id"]
+        if event_id is None:
+            cur_evt = db.execute(
+                "INSERT INTO events (event_name, event_date, organizer) VALUES (?, ?, ?)",
+                (event["event_name"], event["event_date"], event["organizer"]),
+            )
+            event_id = cur_evt.lastrowid
+
+        issue_date = date.today().isoformat()
+        active_key = _get_active_signing_key(app, db)
+        signing_key_obj = load_private_key(active_key["private_key_path"])
+        active_template = _get_active_template(db)
+        prepared_tpl = PreparedTemplate(active_template) if active_template else None
+
+        chunk = all_records[start_idx : start_idx + chunk_size]
+        new_certs = []
+
+        for rec in chunk:
+            email_low = rec["participant_email"].strip().lower()
+            try:
+                existing = db.execute(
+                    "SELECT certificate_id FROM certificates WHERE LOWER(participant_email) = ?",
+                    (email_low,),
+                ).fetchone()
+                if existing:
+                    raise ValueError(f"Already issued ({existing['certificate_id']})")
+
+                cert_id = _generate_unpredictable_cert_id(db)
+                payload_hash = compute_payload_hash(
+                    certificate_id=cert_id,
+                    participant_name=rec["participant_name"],
+                    participant_email=email_low,
+                    category=rec["certificate_type"],
+                    issue_date=issue_date,
+                    event_id=event_id,
+                )
+                signature = sign_payload_hash_with_key(payload_hash, signing_key_obj)
+                verify_url = f"{app.config['APP_BASE_URL'].rstrip('/')}/verify/{cert_id}"
+                pdf_path = Path(app.config["CERTIFICATES_DIR"]) / f"{cert_id}.pdf"
+
+                generate_certificate_pdf(
+                    cert_data={
+                        "certificate_id": cert_id,
+                        "participant_name": rec["participant_name"],
+                        "participant_email": email_low,
+                        "category": rec["certificate_type"],
+                        "issue_date": issue_date,
+                        "event_date": event["event_date"],
+                    },
+                    event_name=event["event_name"],
+                    verification_url=verify_url,
+                    output_path=str(pdf_path),
+                    template_config=active_template,
+                    prepared_template=prepared_tpl,
+                )
+                db.execute(
+                    """
+                    INSERT INTO certificates (
+                        certificate_id, event_id, participant_name, participant_email,
+                        category, issue_date, payload_hash, digital_signature, key_id,
+                        pdf_path, qr_data, status, issued_by
+                    )
+                    VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, 'valid', ?)
+                    """,
+                    (
+                        cert_id,
+                        event_id,
+                        rec["participant_name"],
+                        email_low,
+                        rec["certificate_type"],
+                        issue_date,
+                        payload_hash,
+                        signature,
+                        active_key["key_id"],
+                        str(pdf_path),
+                        verify_url,
+                        g.admin["id"],
+                    ),
+                )
+                cert_item = {
+                    "certificate_id": cert_id,
+                    "participant_name": rec["participant_name"],
+                    "participant_email": rec["participant_email"],
+                    "category": rec["certificate_type"],
+                    "issue_date": issue_date,
+                    "download_url": url_for("admin_download_certificate", certificate_id=cert_id),
+                    "verify_url": url_for("verify_via_qr", certificate_id=cert_id),
+                }
+                results.append(cert_item)
+                new_certs.append(cert_item)
+            except Exception as exc:
+                errors.append(
+                    {
+                        "participant_name": rec.get("participant_name"),
+                        "participant_email": rec.get("participant_email"),
+                        "certificate_type": rec.get("certificate_type"),
+                        "error": str(exc),
+                    }
+                )
+
+        new_processed = start_idx + len(chunk)
+        success_cnt = len(results)
+        failed_cnt = len(errors)
+        if new_processed >= total:
+            new_status = "completed_with_errors" if failed_cnt > 0 else "completed"
+            _record_audit_log(
+                db,
+                g.admin["id"],
+                "BATCH_CERTIFICATE_GENERATION",
+                "generation_job",
+                job_id,
+                f"Completed job {job_id}: {success_cnt} succeeded, {failed_cnt} failed",
+                request.remote_addr,
+            )
+            if success_cnt >= 100:
+                _record_audit_log(
+                    db,
+                    g.admin["id"],
+                    "BULK_GENERATION_ALERT",
+                    "generation_job",
+                    job_id,
+                    f"High-volume issuance ({success_cnt} certs)",
+                    request.remote_addr,
+                )
+        else:
+            new_status = "running"
+
+        db.execute(
+            """
+            UPDATE generation_jobs
+            SET processed_count = ?, success_count = ?, failed_count = ?,
+                status = ?, results_json = ?, errors_json = ?, updated_at = CURRENT_TIMESTAMP
+            WHERE job_id = ?
+            """,
+            (new_processed, success_cnt, failed_cnt, new_status, json.dumps(results), json.dumps(errors), job_id),
+        )
+        db.commit()
+
+        pct = round((new_processed / total) * 100) if total > 0 else 100
+        return jsonify(
+            {
+                "job_id": job_id,
+                "total_count": total,
+                "processed_count": new_processed,
+                "remaining_count": max(0, total - new_processed),
+                "success_count": success_cnt,
+                "failed_count": failed_cnt,
+                "progress_percent": pct,
+                "status": new_status,
+                "new_certificates": new_certs,
+                "errors": errors,
+            }
+        ), 200
+
+    @app.route("/admin/api/generate/jobs/<job_id>/retry", methods=["POST"])
+    @admin_required
+    @role_required("student_admin", "admin", "super_admin")
+    def admin_retry_generation_job(job_id: str):
+        """Retry only failed participants in a generation job without regenerating successful ones."""
+        if not _validate_csrf():
+            return jsonify({"error": "Invalid or expired security token."}), 400
+
+        db = get_db()
+        job = db.execute(
+            "SELECT * FROM generation_jobs WHERE job_id = ?",
+            (job_id,),
+        ).fetchone()
+        if not job:
+            return jsonify({"error": "Generation job not found."}), 404
+
+        errors = json.loads(job["errors_json"] or "[]")
+        if not errors:
+            return jsonify({"error": "No failed records to retry."}), 400
+
+        retry_records = [
+            {
+                "participant_name": e["participant_name"],
+                "participant_email": e["participant_email"],
+                "certificate_type": e["certificate_type"],
+            }
+            for e in errors
+        ]
+        retry_job_id = f"JOB-{secrets.token_hex(6).upper()}"
+        db.execute(
+            """
+            INSERT INTO generation_jobs (
+                job_id, admin_id, total_count, processed_count, success_count, failed_count,
+                status, records_json, results_json, errors_json
+            )
+            VALUES (?, ?, ?, 0, 0, 0, 'running', ?, '[]', '[]')
+            """,
+            (retry_job_id, g.admin["id"], len(retry_records), json.dumps(retry_records)),
+        )
+        db.commit()
+        return jsonify({"retry_job_id": retry_job_id, "total_count": len(retry_records)}), 201
+
     @app.route("/admin/generate/download/<certificate_id>", methods=["GET"])
     @admin_required
     def admin_download_certificate(certificate_id: str):
@@ -2350,20 +2704,25 @@ def create_app(config_class=Config) -> Flask:
             abort(404, description="No certificates available to download.")
 
         active_template = _get_active_template(db)
+        prepared_tpl = None
         zip_buf = BytesIO()
         with zipfile.ZipFile(zip_buf, "w", zipfile.ZIP_DEFLATED) as zf:
             for row in rows:
                 pdf_file = (
                     Path(app.config["CERTIFICATES_DIR"]) / f"{row['certificate_id']}.pdf"
                 )
-                verify_url = f"{app.config['APP_BASE_URL'].rstrip('/')}/verify/{row['certificate_id']}"
-                generate_certificate_pdf(
-                    cert_data=dict(row),
-                    event_name=row["event_name"],
-                    verification_url=verify_url,
-                    output_path=str(pdf_file),
-                    template_config=active_template,
-                )
+                if not pdf_file.exists():
+                    if active_template and prepared_tpl is None:
+                        prepared_tpl = PreparedTemplate(active_template)
+                    verify_url = f"{app.config['APP_BASE_URL'].rstrip('/')}/verify/{row['certificate_id']}"
+                    generate_certificate_pdf(
+                        cert_data=dict(row),
+                        event_name=row["event_name"],
+                        verification_url=verify_url,
+                        output_path=str(pdf_file),
+                        template_config=active_template,
+                        prepared_template=prepared_tpl,
+                    )
                 zf.write(str(pdf_file), arcname=f"CertiTrust_{row['certificate_id']}.pdf")
 
         zip_buf.seek(0)

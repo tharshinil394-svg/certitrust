@@ -865,12 +865,17 @@ document.addEventListener("DOMContentLoaded", () => {
   const generateBtn = document.getElementById("generate-batch-btn");
 
   const resultsSection = document.getElementById("results-section");
+  const statusTextEl = document.getElementById("gen-status-text");
   const progressBar = document.getElementById("gen-progress-bar");
   const progressText = document.getElementById("gen-progress-text");
+  const remainingCountEl = document.getElementById("gen-remaining-count");
   const successCountEl = document.getElementById("gen-success-count");
   const failCountEl = document.getElementById("gen-fail-count");
   const generatedTbody = document.getElementById("generated-tbody");
   const downloadZipBtn = document.getElementById("download-zip-btn");
+  const retryFailedBtn = document.getElementById("retry-failed-btn");
+
+  let activeJobId = null;
 
   let uploadedRecords = [];
   let existingEmails = new Set();
@@ -1029,6 +1034,78 @@ document.addEventListener("DOMContentLoaded", () => {
     });
   }
 
+  async function runPersistentJob(jobId, generatedIds) {
+    activeJobId = jobId;
+    let remaining = 1;
+    while (remaining > 0) {
+      const procResp = await fetch(`/admin/api/generate/jobs/${encodeURIComponent(jobId)}/process`, {
+        method: "POST",
+        headers: {
+          "Content-Type": "application/json",
+          "X-CSRF-Token": window.CERTITRUST_CSRF_TOKEN,
+        },
+        body: JSON.stringify({ chunk_size: 25 }),
+      });
+      const ct = procResp.headers.get("content-type") || "";
+      const data = ct.includes("application/json")
+        ? await procResp.json()
+        : { error: `Server returned HTTP ${procResp.status}.` };
+
+      if (!procResp.ok) {
+        showFeedback(data.error || "Generation chunk failed.", true);
+        break;
+      }
+
+      (data.new_certificates || []).forEach((cert) => {
+        generatedIds.push(cert.certificate_id);
+        const tr = document.createElement("tr");
+        tr.innerHTML = `
+          <td class="mono"></td>
+          <td></td>
+          <td></td>
+          <td></td>
+          <td>
+            <a class="btn btn-outline btn-xs" target="_blank" rel="noopener">Download PDF</a>
+            <a class="btn btn-outline btn-xs" target="_blank" rel="noopener">Verify URL</a>
+          </td>
+        `;
+        const cells = tr.querySelectorAll("td");
+        cells[0].textContent = cert.certificate_id;
+        cells[1].textContent = cert.participant_name;
+        cells[2].textContent = cert.participant_email;
+        cells[3].textContent = cert.category;
+        const links = tr.querySelectorAll("a");
+        links[0].href = cert.download_url;
+        links[1].href = cert.verify_url;
+        generatedTbody.appendChild(tr);
+      });
+
+      remaining = data.remaining_count;
+      const pct = data.progress_percent;
+      progressBar.style.width = `${pct}%`;
+      progressText.textContent = `${pct}%`;
+      if (remainingCountEl) remainingCountEl.textContent = remaining;
+      successCountEl.textContent = data.success_count;
+      failCountEl.textContent = data.failed_count;
+      if (statusTextEl) {
+        statusTextEl.textContent =
+          remaining > 0
+            ? `Generating certificates: ${data.processed_count} / ${data.total_count}`
+            : `Completed: ${data.success_count} / ${data.total_count} certificates generated`;
+      }
+      if (retryFailedBtn) {
+        retryFailedBtn.classList.toggle("hidden", !(data.failed_count > 0 && remaining === 0));
+      }
+    }
+
+    if (generatedIds.length > 0) {
+      downloadZipBtn.href = `/admin/generate/download-zip?ids=${encodeURIComponent(
+        generatedIds.join(",")
+      )}`;
+      downloadZipBtn.classList.remove("hidden");
+    }
+  }
+
   if (generateBtn) {
     generateBtn.addEventListener("click", async () => {
       clearFeedback();
@@ -1040,88 +1117,72 @@ document.addEventListener("DOMContentLoaded", () => {
       resultsSection.classList.remove("hidden");
       generatedTbody.innerHTML = "";
       downloadZipBtn.classList.add("hidden");
+      if (retryFailedBtn) retryFailedBtn.classList.add("hidden");
 
       const total = uploadedRecords.length;
-      const chunkSize = 50;
-      let successTotal = 0;
-      let failTotal = 0;
       const generatedIds = [];
 
       progressBar.style.width = "0%";
       progressText.textContent = "0%";
+      if (remainingCountEl) remainingCountEl.textContent = total;
       successCountEl.textContent = "0";
       failCountEl.textContent = "0";
+      if (statusTextEl) statusTextEl.textContent = `Generating certificates: 0 / ${total}`;
 
       try {
-        for (let i = 0; i < total; i += chunkSize) {
-          const chunk = uploadedRecords.slice(i, i + chunkSize).map((r) => ({
-            participant_name: r.participant_name.trim(),
-            participant_email: r.participant_email.trim(),
-            certificate_type: r.certificate_type.trim(),
-          }));
+        const cleanRecords = uploadedRecords.map((r) => ({
+          participant_name: r.participant_name.trim(),
+          participant_email: r.participant_email.trim(),
+          certificate_type: r.certificate_type.trim(),
+        }));
 
-          const resp = await fetch("/admin/api/generate/batch", {
-            method: "POST",
-            headers: {
-              "Content-Type": "application/json",
-              "X-CSRF-Token": window.CERTITRUST_CSRF_TOKEN,
-            },
-            body: JSON.stringify({ records: chunk }),
-          });
-
-          const data = await resp.json();
-          if (!resp.ok) {
-            failTotal += chunk.length;
-            failCountEl.textContent = failTotal;
-            showFeedback(data.error || "Batch generation failed.", true);
-            break;
-          }
-
-          (data.certificates || []).forEach((cert) => {
-            successTotal += 1;
-            generatedIds.push(cert.certificate_id);
-
-            const tr = document.createElement("tr");
-            tr.innerHTML = `
-              <td class="mono"></td>
-              <td></td>
-              <td></td>
-              <td></td>
-              <td>
-                <a class="btn btn-outline btn-xs" target="_blank" rel="noopener">Download PDF</a>
-                <a class="btn btn-outline btn-xs" target="_blank" rel="noopener">Verify URL</a>
-              </td>
-            `;
-            const cells = tr.querySelectorAll("td");
-            cells[0].textContent = cert.certificate_id;
-            cells[1].textContent = cert.participant_name;
-            cells[2].textContent = cert.participant_email;
-            cells[3].textContent = cert.category;
-            const links = tr.querySelectorAll("a");
-            links[0].href = cert.download_url;
-            links[1].href = cert.verify_url;
-            generatedTbody.appendChild(tr);
-          });
-
-          const processed = Math.min(total, i + chunk.length);
-          const pct = Math.round((processed / total) * 100);
-          progressBar.style.width = `${pct}%`;
-          progressText.textContent = `${pct}%`;
-          successCountEl.textContent = successTotal;
+        const jobResp = await fetch("/admin/api/generate/jobs", {
+          method: "POST",
+          headers: {
+            "Content-Type": "application/json",
+            "X-CSRF-Token": window.CERTITRUST_CSRF_TOKEN,
+          },
+          body: JSON.stringify({ records: cleanRecords }),
+        });
+        const jobData = await jobResp.json();
+        if (!jobResp.ok) {
+          showFeedback(jobData.error || "Unable to start generation job.", true);
+          return;
         }
 
+        await runPersistentJob(jobData.job_id, generatedIds);
         if (generatedIds.length > 0) {
-          downloadZipBtn.href = `/admin/generate/download-zip?ids=${encodeURIComponent(
-            generatedIds.join(",")
-          )}`;
-          downloadZipBtn.classList.remove("hidden");
-          showFeedback(`Successfully generated ${successTotal} digitally signed certificates.`);
+          showFeedback(`Successfully generated ${generatedIds.length} digitally signed certificates.`);
         }
       } catch {
         showFeedback("An unexpected error occurred during certificate generation.", true);
       } finally {
         generateBtn.disabled = false;
         generateBtn.textContent = "Generate Certificates";
+      }
+    });
+  }
+
+  if (retryFailedBtn) {
+    retryFailedBtn.addEventListener("click", async () => {
+      if (!activeJobId) return;
+      clearFeedback();
+      retryFailedBtn.disabled = true;
+      try {
+        const resp = await fetch(`/admin/api/generate/jobs/${encodeURIComponent(activeJobId)}/retry`, {
+          method: "POST",
+          headers: { "X-CSRF-Token": window.CERTITRUST_CSRF_TOKEN },
+        });
+        const data = await resp.json();
+        if (!resp.ok) {
+          showFeedback(data.error || "Unable to retry failed records.", true);
+          return;
+        }
+        const extraIds = [];
+        await runPersistentJob(data.retry_job_id, extraIds);
+        showFeedback(`Retry completed: ${extraIds.length} certificate(s) generated.`);
+      } finally {
+        retryFailedBtn.disabled = false;
       }
     });
   }
