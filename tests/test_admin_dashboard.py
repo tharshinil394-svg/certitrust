@@ -569,3 +569,31 @@ def test_serial_number_100_participants_and_range_assignment(tmp_path):
 
         specials = client.get("/admin/api/certificates?status=valid&category=Special Award").get_json()["certificates"]
         assert sorted(c["serial_number"] for c in specials) == [1, 2, 3, 13, 30, 31, 32]
+
+        # Delete by range (20-22) and individual serial numbers (40, 42)
+        del_range = client.post(
+            "/admin/api/certificates/delete-by-serial",
+            headers={"X-CSRF-Token": api_csrf},
+            json={"ranges": [{"start_serial": 20, "end_serial": 22}], "reason": "Delete range test"},
+        )
+        assert del_range.status_code == 200
+        assert del_range.get_json()["deleted_serials"] == [20, 21, 22]
+
+        del_ind = client.post(
+            "/admin/api/certificates/delete-by-serial",
+            headers={"X-CSRF-Token": api_csrf},
+            json={"ranges": [{"serial_expression": "40, 42"}], "reason": "Delete individual test"},
+        )
+        assert del_ind.status_code == 200
+        assert del_ind.get_json()["deleted_serials"] == [40, 42]
+
+        # Deleted serials cannot be verified and remaining serials stay unchanged
+        for sn in (20, 21, 22, 40, 42):
+            assert client.get(f"/api/verify/{by_sn[sn]['certificate_id']}").get_json()["status"] == "INVALID"
+        valid_after_del = client.get("/admin/api/certificates?status=valid").get_json()["certificates"]
+        remaining_sns_2 = {c["serial_number"] for c in valid_after_del}
+        for sn in (20, 21, 22, 40, 42):
+            assert sn not in remaining_sns_2
+        assert 19 in remaining_sns_2
+        assert 23 in remaining_sns_2
+        assert 41 in remaining_sns_2

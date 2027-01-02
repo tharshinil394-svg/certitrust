@@ -2261,6 +2261,89 @@ def create_app(config_class=Config) -> Flask:
 
         return jsonify({"deleted_count": len(deleted_ids), "deleted_ids": deleted_ids}), 200
 
+    @app.route("/admin/api/certificates/delete-by-serial", methods=["POST"])
+    @admin_required
+    @role_required("student_admin", "admin", "super_admin")
+    def admin_delete_by_serial():
+        """Delete certificates by serial range, individual serial numbers, or mixed expression."""
+        if not _validate_csrf():
+            return jsonify({"error": "Invalid or expired security token."}), 400
+
+        data = request.get_json(silent=True) or {}
+        reason = (data.get("reason") or "Deleted by serial selection").strip()
+        serial_numbers = data.get("serial_numbers")
+        raw_ranges = data.get("ranges")
+
+        target_sns: list[int] = []
+        if isinstance(serial_numbers, list) and len(serial_numbers) > 0:
+            try:
+                target_sns = sorted({int(s) for s in serial_numbers if int(s) >= 1})
+            except (TypeError, ValueError):
+                return jsonify({"error": "Serial numbers must be positive integers."}), 400
+        elif isinstance(raw_ranges, list) and len(raw_ranges) > 0:
+            # Allow any certificate_type placeholder since we are deleting
+            normalized = [
+                {**r, "certificate_type": r.get("certificate_type") or "Delete"}
+                for r in raw_ranges
+            ]
+            rules, _, _, err = _parse_and_validate_ranges(normalized)
+            if err:
+                return jsonify({"error": err}), 400
+            sn_set: set[int] = set()
+            for rule in rules:
+                sn_set.update(rule["serial_numbers"])
+            target_sns = sorted(sn_set)
+        else:
+            return jsonify({"error": "Provide serial_numbers or ranges to delete."}), 400
+
+        if not target_sns:
+            return jsonify({"error": "No valid serial numbers provided."}), 400
+
+        db = get_db()
+        placeholders = ",".join("?" for _ in target_sns)
+        rows = db.execute(
+            f"""
+            SELECT id, serial_number, certificate_id, participant_name, participant_email, pdf_path
+            FROM certificates
+            WHERE serial_number IN ({placeholders})
+            ORDER BY serial_number ASC
+            """,
+            tuple(target_sns),
+        ).fetchall()
+        if not rows:
+            return jsonify({"error": "No matching participants found for the selected serial numbers."}), 404
+
+        deleted_ids: list[str] = []
+        deleted_serials: list[int] = []
+        try:
+            db.execute("BEGIN")
+            for row in rows:
+                _remove_certificate_pdf(row)
+                db.execute("DELETE FROM certificates WHERE id = ?", (row["id"],))
+                _record_audit_log(
+                    db,
+                    g.admin["id"],
+                    "CERTIFICATE_DELETED",
+                    "certificate",
+                    row["certificate_id"],
+                    f"Deleted S.No. #{row['serial_number']} {row['participant_name']} ({row['participant_email']}): {reason}",
+                    request.remote_addr,
+                )
+                deleted_ids.append(row["certificate_id"])
+                deleted_serials.append(int(row["serial_number"]))
+            db.commit()
+        except Exception as exc:
+            db.rollback()
+            return jsonify({"error": f"Serial delete failed: {exc}"}), 500
+
+        return jsonify(
+            {
+                "deleted_count": len(deleted_ids),
+                "deleted_ids": deleted_ids,
+                "deleted_serials": deleted_serials,
+            }
+        ), 200
+
     @app.route("/admin/api/certificates/refresh-urls", methods=["POST"])
     @admin_required
     @role_required("student_admin", "admin", "super_admin")

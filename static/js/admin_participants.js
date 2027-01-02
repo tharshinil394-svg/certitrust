@@ -25,8 +25,18 @@ document.addEventListener("DOMContentLoaded", () => {
   const addRangeRuleBtn = document.getElementById("add-range-rule-btn");
   const previewRangeBtn = document.getElementById("preview-range-btn");
   const generateRangePdfsBtn = document.getElementById("generate-range-pdfs-btn");
+  const deleteBySerialBtn = document.getElementById("delete-by-serial-btn");
   const rangeOverlapWarning = document.getElementById("range-overlap-warning");
   const rangeRulesList = document.getElementById("range-rules-list");
+
+  const serialDeleteModal = document.getElementById("serial-delete-modal");
+  const serialDeleteSummary = document.getElementById("serial-delete-summary");
+  const serialDeleteWarnAlert = document.getElementById("serial-delete-warn-alert");
+  const serialDeleteTbody = document.getElementById("serial-delete-tbody");
+  const serialDeleteReason = document.getElementById("serial-delete-reason");
+  const confirmSerialDeleteBtn = document.getElementById("confirm-serial-delete-btn");
+  const closeSerialDeleteBtn = document.getElementById("close-serial-delete-modal");
+  const cancelSerialDeleteBtn = document.getElementById("cancel-serial-delete-modal");
 
   const rangePreviewModal = document.getElementById("range-preview-modal");
   const rangePreviewSummary = document.getElementById("range-preview-summary");
@@ -80,6 +90,7 @@ document.addEventListener("DOMContentLoaded", () => {
   let isImportPreviewMode = false;
   let rangeRules = [];
   let pendingPreviewRows = [];
+  let pendingSerialDeleteRows = [];
 
   function showNotice(msg) {
     if (!noticeEl) return;
@@ -345,6 +356,113 @@ document.addEventListener("DOMContentLoaded", () => {
   }
 
   [closeRangePreviewBtn, cancelRangePreviewBtn].forEach((el) => el && el.addEventListener("click", () => rangePreviewModal.classList.add("hidden")));
+  [closeSerialDeleteBtn, cancelSerialDeleteBtn].forEach((el) => el && el.addEventListener("click", () => serialDeleteModal.classList.add("hidden")));
+
+  function renderSerialDeleteTable() {
+    if (!serialDeleteTbody) return;
+    serialDeleteTbody.innerHTML = "";
+    if (pendingSerialDeleteRows.length === 0) {
+      serialDeleteTbody.innerHTML = `<tr><td colspan="4" class="empty-cell">No participants selected for deletion.</td></tr>`;
+      if (confirmSerialDeleteBtn) confirmSerialDeleteBtn.disabled = true;
+      return;
+    }
+    if (confirmSerialDeleteBtn) confirmSerialDeleteBtn.disabled = false;
+    pendingSerialDeleteRows.forEach((p, idx) => {
+      const tr = document.createElement("tr");
+      tr.innerHTML = `<td class="mono"></td><td></td><td class="mono"></td><td><button type="button" class="btn btn-outline btn-xs">Exclude</button></td>`;
+      const tds = tr.querySelectorAll("td");
+      tds[0].textContent = `#${p.serial_number}`;
+      tds[1].textContent = p.participant_name;
+      tds[2].textContent = p.certificate_id;
+      tr.querySelector("button").addEventListener("click", () => {
+        pendingSerialDeleteRows.splice(idx, 1);
+        if (serialDeleteSummary) {
+          serialDeleteSummary.textContent = `Permanently delete ${pendingSerialDeleteRows.length} selected participant certificate(s)? Associated PDFs will be removed and cannot be verified as VALID.`;
+        }
+        renderSerialDeleteTable();
+      });
+      serialDeleteTbody.appendChild(tr);
+    });
+  }
+
+  if (deleteBySerialBtn) {
+    deleteBySerialBtn.addEventListener("click", async () => {
+      let rulesToPreview = [...rangeRules];
+      if (rulesToPreview.length === 0) {
+        const singleRule = buildRuleFromInputs();
+        if (!singleRule) return;
+        rulesToPreview = [singleRule];
+      }
+      const resp = await fetch("/admin/api/participants/range-preview", {
+        method: "POST",
+        headers: {
+          "Content-Type": "application/json",
+          "X-CSRF-Token": window.CERTITRUST_CSRF_TOKEN,
+        },
+        body: JSON.stringify({ ranges: rulesToPreview }),
+      });
+      const data = await resp.json();
+      if (!resp.ok) {
+        showNotice(data.error || "Unable to preview serials for deletion.");
+        return;
+      }
+      pendingSerialDeleteRows = data.participants || [];
+      if (serialDeleteSummary) {
+        serialDeleteSummary.textContent = `Permanently delete ${pendingSerialDeleteRows.length} selected participant certificate(s)? Associated PDFs will be removed and cannot be verified as VALID.`;
+      }
+      const warnings = [];
+      if (data.duplicate_serials && data.duplicate_serials.length > 0) {
+        warnings.push(`Duplicate serial(s) deduplicated: ${data.duplicate_serials.join(", ")}`);
+      }
+      if (data.missing_serials && data.missing_serials.length > 0) {
+        warnings.push(`Non-existing serial(s) skipped: ${data.missing_serials.join(", ")}`);
+      }
+      if (serialDeleteWarnAlert) {
+        if (warnings.length > 0) {
+          serialDeleteWarnAlert.textContent = warnings.join(" | ");
+          serialDeleteWarnAlert.classList.remove("hidden");
+        } else {
+          serialDeleteWarnAlert.classList.add("hidden");
+        }
+      }
+      renderSerialDeleteTable();
+      if (serialDeleteModal) serialDeleteModal.classList.remove("hidden");
+    });
+  }
+
+  if (confirmSerialDeleteBtn) {
+    confirmSerialDeleteBtn.addEventListener("click", async () => {
+      if (!pendingSerialDeleteRows.length) return;
+      const sns = pendingSerialDeleteRows.map((r) => r.serial_number);
+      confirmSerialDeleteBtn.disabled = true;
+      try {
+        const resp = await fetch("/admin/api/certificates/delete-by-serial", {
+          method: "POST",
+          headers: {
+            "Content-Type": "application/json",
+            "X-CSRF-Token": window.CERTITRUST_CSRF_TOKEN,
+          },
+          body: JSON.stringify({
+            serial_numbers: sns,
+            reason: (serialDeleteReason ? serialDeleteReason.value : "").trim() || "Deleted by serial selection",
+          }),
+        });
+        const data = await resp.json();
+        if (resp.ok) {
+          if (serialDeleteModal) serialDeleteModal.classList.add("hidden");
+          rangeRules = [];
+          pendingSerialDeleteRows = [];
+          renderRangeRules();
+          await loadParticipants();
+          showNotice(`Deleted ${data.deleted_count} certificate(s) by serial selection (audit records retained).`);
+        } else {
+          showNotice(data.error || "Failed to delete by serial selection.");
+        }
+      } finally {
+        confirmSerialDeleteBtn.disabled = false;
+      }
+    });
+  }
 
   function renderRangePreviewTable(hasOverlaps) {
     rangePreviewTbody.innerHTML = "";
