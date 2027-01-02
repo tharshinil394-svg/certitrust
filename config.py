@@ -34,8 +34,15 @@ class Config:
         BASE_DIR / os.environ.get("CERTIFICATES_DIR", "generated_certificates")
     )
 
-    # Base URL for QR verification links
-    APP_BASE_URL = os.environ.get("APP_BASE_URL", "http://127.0.0.1:5000")
+    # Base URL for QR verification links (prefers APP_BASE_URL, then Render's RENDER_EXTERNAL_URL)
+    _raw_base_url = (
+        os.environ.get("APP_BASE_URL")
+        or os.environ.get("RENDER_EXTERNAL_URL")
+        or ""
+    ).strip().rstrip("/")
+    APP_BASE_URL = _raw_base_url or (
+        "" if os.environ.get("FLASK_ENV") == "production" else "http://127.0.0.1:5000"
+    )
 
     # Hackathon certificate target
     HACKATHON_TARGET_CERTIFICATES = 400

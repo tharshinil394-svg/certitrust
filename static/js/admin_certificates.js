@@ -4,6 +4,7 @@ document.addEventListener("DOMContentLoaded", () => {
   const statusFilter = document.getElementById("filter-status");
   const categoryFilter = document.getElementById("filter-cert-category");
   const resetBtn = document.getElementById("reset-search-btn");
+  const refreshQrUrlsBtn = document.getElementById("refresh-qr-urls-btn");
   const tbody = document.getElementById("certificates-tbody");
   const noticeEl = document.getElementById("cert-notice");
 
@@ -340,6 +341,29 @@ document.addEventListener("DOMContentLoaded", () => {
       if (statusFilter) statusFilter.value = "all";
       if (categoryFilter) categoryFilter.value = "all";
       loadCertificates();
+    });
+  }
+
+  if (refreshQrUrlsBtn) {
+    refreshQrUrlsBtn.addEventListener("click", async () => {
+      if (!window.confirm("Refresh outdated/localhost QR verification URLs and regenerate PDFs using the current public website URL? Existing IDs, hashes, and signatures will be preserved.")) {
+        return;
+      }
+      refreshQrUrlsBtn.disabled = true;
+      try {
+        const resp = await fetch("/admin/api/certificates/refresh-urls", {
+          method: "POST",
+          headers: { "X-CSRF-Token": window.CERTITRUST_CSRF_TOKEN },
+        });
+        const data = await resp.json();
+        if (resp.ok) {
+          showNotice(`Updated ${data.updated_count} certificate QR URL(s) to ${data.base_url}.`);
+        } else {
+          showNotice(data.error || "Unable to refresh QR verification URLs.");
+        }
+      } finally {
+        refreshQrUrlsBtn.disabled = false;
+      }
     });
   }
 

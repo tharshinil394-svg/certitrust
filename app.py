@@ -25,6 +25,7 @@ from flask import (
 from itsdangerous import BadSignature, SignatureExpired, URLSafeTimedSerializer
 from PIL import Image
 from pypdf import PdfReader
+from werkzeug.middleware.proxy_fix import ProxyFix
 from werkzeug.security import check_password_hash, generate_password_hash
 from werkzeug.utils import secure_filename
 
@@ -297,10 +298,50 @@ def _verify_certificate_record(app: Flask, db, certificate_id: str) -> dict:
     }
 
 
+def _is_localhost_url(url: str) -> bool:
+    low = (url or "").strip().lower()
+    return "127.0.0.1" in low or "localhost" in low
+
+
+def _get_public_base_url(app: Flask) -> str:
+    """Return the public base URL, preferring APP_BASE_URL / RENDER_EXTERNAL_URL and never emitting localhost in production."""
+    configured = (
+        app.config.get("APP_BASE_URL")
+        or os.environ.get("APP_BASE_URL")
+        or os.environ.get("RENDER_EXTERNAL_URL")
+        or ""
+    ).strip().rstrip("/")
+
+    is_prod = (
+        os.environ.get("FLASK_ENV") == "production"
+        or bool(os.environ.get("RENDER"))
+        or bool(os.environ.get("RENDER_EXTERNAL_URL"))
+    )
+
+    if configured and not (is_prod and _is_localhost_url(configured)):
+        return configured
+
+    try:
+        from flask import has_request_context
+        if has_request_context():
+            req_root = (request.url_root or "").strip().rstrip("/")
+            if req_root and not (is_prod and _is_localhost_url(req_root)):
+                return req_root
+    except Exception:
+        pass
+
+    return configured or "http://127.0.0.1:5000"
+
+
+def _build_verification_url(app: Flask, certificate_id: str) -> str:
+    return f"{_get_public_base_url(app)}/verify/{certificate_id}"
+
+
 def create_app(config_class=Config) -> Flask:
     """Application factory for CertiTrust."""
     app = Flask(__name__, instance_relative_config=True)
     app.config.from_object(config_class)
+    app.wsgi_app = ProxyFix(app.wsgi_app, x_proto=1, x_host=1)
 
     # Ensure required runtime directories and Ed25519 keypair exist
     os.makedirs(app.instance_path, exist_ok=True)
@@ -426,7 +467,7 @@ def create_app(config_class=Config) -> Flask:
             }
         )
 
-        verification_url = f"{app.config['APP_BASE_URL'].rstrip('/')}/verify/{row['certificate_id']}"
+        verification_url = _build_verification_url(app, row["certificate_id"])
         download_url = url_for(
             "download_certificate",
             certificate_id=row["certificate_id"],
@@ -489,7 +530,7 @@ def create_app(config_class=Config) -> Flask:
         pdf_file = (
             Path(app.config["CERTIFICATES_DIR"]) / f"{row['certificate_id']}.pdf"
         )
-        verification_url = f"{app.config['APP_BASE_URL'].rstrip('/')}/verify/{row['certificate_id']}"
+        verification_url = _build_verification_url(app, row["certificate_id"])
         generate_certificate_pdf(
             cert_data=dict(row),
             event_name=row["event_name"],
@@ -1072,7 +1113,7 @@ def create_app(config_class=Config) -> Flask:
             event_id=event_id,
         )
         signature = sign_payload_hash(payload_hash, active_key["private_key_path"])
-        verify_url = f"{app.config['APP_BASE_URL'].rstrip('/')}/verify/{cert_id}"
+        verify_url = _build_verification_url(app, cert_id)
         pdf_path = Path(app.config["CERTIFICATES_DIR"]) / f"{cert_id}.pdf"
 
         generate_certificate_pdf(
@@ -1182,7 +1223,7 @@ def create_app(config_class=Config) -> Flask:
             event_id=old_row["event_id"],
         )
         signature = sign_payload_hash(payload_hash, active_key["private_key_path"])
-        verify_url = f"{app.config['APP_BASE_URL'].rstrip('/')}/verify/{new_cert_id}"
+        verify_url = _build_verification_url(app, new_cert_id)
         pdf_path = Path(app.config["CERTIFICATES_DIR"]) / f"{new_cert_id}.pdf"
 
         cert_dict = {
@@ -1369,7 +1410,7 @@ def create_app(config_class=Config) -> Flask:
 
         pdf_file = Path(app.config["CERTIFICATES_DIR"]) / f"{row['certificate_id']}.pdf"
         if pdf_file.exists():
-            verify_url = f"{app.config['APP_BASE_URL'].rstrip('/')}/verify/{row['certificate_id']}"
+            verify_url = _build_verification_url(app, row["certificate_id"])
             updated_dict = dict(row)
             updated_dict.update(
                 {
@@ -1790,7 +1831,7 @@ def create_app(config_class=Config) -> Flask:
                 )
                 if regenerate_pdfs:
                     pdf_file = Path(app.config["CERTIFICATES_DIR"]) / f"{row['certificate_id']}.pdf"
-                    verify_url = f"{app.config['APP_BASE_URL'].rstrip('/')}/verify/{row['certificate_id']}"
+                    verify_url = _build_verification_url(app, row["certificate_id"])
                     cert_dict = dict(row)
                     cert_dict.update({"category": new_type, "payload_hash": new_hash})
                     generate_certificate_pdf(
@@ -1884,7 +1925,7 @@ def create_app(config_class=Config) -> Flask:
 
         for row in rows:
             pdf_file = Path(app.config["CERTIFICATES_DIR"]) / f"{row['certificate_id']}.pdf"
-            verify_url = f"{app.config['APP_BASE_URL'].rstrip('/')}/verify/{row['certificate_id']}"
+            verify_url = _build_verification_url(app, row["certificate_id"])
             generate_certificate_pdf(
                 cert_data=dict(row),
                 event_name=row["event_name"],
@@ -2017,7 +2058,7 @@ def create_app(config_class=Config) -> Flask:
         detail = dict(row)
         for ts_col in ("revoked_at", "last_downloaded_at", "created_at", "updated_at"):
             detail[ts_col] = str(detail.get(ts_col) or "")
-        detail["verification_url"] = f"{app.config['APP_BASE_URL'].rstrip('/')}/verify/{row['certificate_id']}"
+        detail["verification_url"] = _build_verification_url(app, row["certificate_id"])
         return jsonify({"certificate": detail}), 200
 
     @app.route("/admin/api/certificates/<certificate_id>", methods=["DELETE"])
@@ -2104,6 +2145,73 @@ def create_app(config_class=Config) -> Flask:
             return jsonify({"error": f"Bulk delete failed: {exc}"}), 500
 
         return jsonify({"deleted_count": len(deleted_ids), "deleted_ids": deleted_ids}), 200
+
+    @app.route("/admin/api/certificates/refresh-urls", methods=["POST"])
+    @admin_required
+    @role_required("student_admin", "admin", "super_admin")
+    def admin_refresh_verification_urls():
+        """Update outdated/localhost QR verification URLs and regenerate PDFs without altering signatures."""
+        if not _validate_csrf():
+            return jsonify({"error": "Invalid or expired security token."}), 400
+
+        base_url = _get_public_base_url(app)
+        db = get_db()
+        rows = db.execute(
+            """
+            SELECT c.*, COALESCE(e.event_name, 'JANUS 2027') AS event_name,
+                   COALESCE(e.event_date, c.issue_date) AS event_date
+            FROM certificates c
+            LEFT JOIN events e ON c.event_id = e.id
+            ORDER BY c.id ASC
+            """
+        ).fetchall()
+
+        active_template = _get_active_template(db)
+        prepared_tpl = PreparedTemplate(active_template) if active_template else None
+
+        updated_count = 0
+        for row in rows:
+            expected_url = f"{base_url}/verify/{row['certificate_id']}"
+            current_qr = (row["qr_data"] or "").strip()
+            needs_update = (
+                not current_qr
+                or _is_localhost_url(current_qr)
+                or current_qr != expected_url
+            )
+            if not needs_update:
+                continue
+
+            pdf_file = Path(app.config["CERTIFICATES_DIR"]) / f"{row['certificate_id']}.pdf"
+            generate_certificate_pdf(
+                cert_data=dict(row),
+                event_name=row["event_name"],
+                verification_url=expected_url,
+                output_path=str(pdf_file),
+                template_config=active_template,
+                prepared_template=prepared_tpl,
+            )
+            db.execute(
+                """
+                UPDATE certificates
+                SET qr_data = ?, pdf_path = ?, updated_at = CURRENT_TIMESTAMP
+                WHERE id = ?
+                """,
+                (expected_url, str(pdf_file), row["id"]),
+            )
+            updated_count += 1
+
+        if updated_count > 0:
+            _record_audit_log(
+                db,
+                g.admin["id"],
+                "VERIFICATION_URLS_REFRESHED",
+                "certificate",
+                f"{updated_count}_records",
+                f"Refreshed QR verification URLs to {base_url} for {updated_count} certificate(s)",
+                request.remote_addr,
+            )
+        db.commit()
+        return jsonify({"updated_count": updated_count, "base_url": base_url}), 200
 
     @app.route("/admin/api/certificates/<certificate_id>/status", methods=["POST"])
     @admin_required
@@ -2873,7 +2981,7 @@ def create_app(config_class=Config) -> Flask:
                 "event_date": event["event_date"],
             },
             event_name=event["event_name"],
-            verification_url=f"{app.config['APP_BASE_URL'].rstrip('/')}/verify/CTH2027-PREVIEW",
+            verification_url=_build_verification_url(app, "CTH2027-PREVIEW"),
             output_path=str(preview_path),
             template_config=tpl,
         )
@@ -3006,7 +3114,7 @@ def create_app(config_class=Config) -> Flask:
                 )
                 signature = sign_payload_hash_with_key(payload_hash, signing_key_obj)
                 verify_url = (
-                    f"{app.config['APP_BASE_URL'].rstrip('/')}/verify/{cert_id}"
+                    _build_verification_url(app, cert_id)
                 )
                 pdf_path = Path(app.config["CERTIFICATES_DIR"]) / f"{cert_id}.pdf"
 
@@ -3312,7 +3420,7 @@ def create_app(config_class=Config) -> Flask:
                     event_id=event_id,
                 )
                 signature = sign_payload_hash_with_key(payload_hash, signing_key_obj)
-                verify_url = f"{app.config['APP_BASE_URL'].rstrip('/')}/verify/{cert_id}"
+                verify_url = _build_verification_url(app, cert_id)
                 pdf_path = Path(app.config["CERTIFICATES_DIR"]) / f"{cert_id}.pdf"
 
                 generate_certificate_pdf(
@@ -3492,7 +3600,7 @@ def create_app(config_class=Config) -> Flask:
             abort(404, description="Certificate not found.")
 
         pdf_file = Path(app.config["CERTIFICATES_DIR"]) / f"{row['certificate_id']}.pdf"
-        verify_url = f"{app.config['APP_BASE_URL'].rstrip('/')}/verify/{row['certificate_id']}"
+        verify_url = _build_verification_url(app, row["certificate_id"])
         generate_certificate_pdf(
             cert_data=dict(row),
             event_name=row["event_name"],
@@ -3555,7 +3663,7 @@ def create_app(config_class=Config) -> Flask:
                 if not pdf_file.exists():
                     if active_template and prepared_tpl is None:
                         prepared_tpl = PreparedTemplate(active_template)
-                    verify_url = f"{app.config['APP_BASE_URL'].rstrip('/')}/verify/{row['certificate_id']}"
+                    verify_url = _build_verification_url(app, row["certificate_id"])
                     generate_certificate_pdf(
                         cert_data=dict(row),
                         event_name=row["event_name"],
