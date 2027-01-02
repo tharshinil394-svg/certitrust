@@ -80,17 +80,19 @@ document.addEventListener("DOMContentLoaded", () => {
   const propAlign = document.getElementById("prop-align");
   const propShrink = document.getElementById("prop-shrink");
 
-  let templateUploaded = false;
-  let activeTemplate = null;
-  let elements = [];
-  let selectedId = null;
+  let activeTemplate = window.CERTITRUST_ACTIVE_TEMPLATE || null;
+  let templateUploaded = Boolean(activeTemplate);
+  let elements = activeTemplate && Array.isArray(activeTemplate.elements)
+    ? JSON.parse(JSON.stringify(activeTemplate.elements))
+    : [];
+  let selectedId = elements.length > 0 ? elements[0].id : null;
   let zoomLevel = 1.0;
 
   function setEditorVisible(visible) {
     if (!placementWorkspace) return;
     placementWorkspace.classList.toggle("hidden", !visible);
   }
-  setEditorVisible(false);
+  setEditorVisible(templateUploaded);
 
   const undoStack = [];
   const redoStack = [];
@@ -786,6 +788,9 @@ document.addEventListener("DOMContentLoaded", () => {
       renderElements();
     }
   });
+  if (templateUploaded && activeTemplate) {
+    renderTemplateBackground();
+  }
 
   if (tplUploadBtn) {
     tplUploadBtn.addEventListener("click", async () => {
@@ -807,7 +812,11 @@ document.addEventListener("DOMContentLoaded", () => {
           headers: { "X-CSRF-Token": window.CERTITRUST_CSRF_TOKEN },
           body: fd,
         });
-        const data = await resp.json();
+        const contentType = resp.headers.get("content-type") || "";
+        const data = contentType.includes("application/json")
+          ? await resp.json()
+          : { error: `Upload failed with server status HTTP ${resp.status}. Please refresh and try again.` };
+
         if (!resp.ok || !data.template) {
           if (!templateUploaded) setEditorVisible(false);
           showFeedback(data.error || "Template upload failed.", true);

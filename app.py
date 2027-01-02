@@ -358,6 +358,11 @@ def create_app(config_class=Config) -> Flask:
             initial_verify_result=None,
         )
 
+    @app.route("/verify", methods=["GET"])
+    def verify_landing():
+        """Redirect /verify to the verification section on the Participant Portal."""
+        return redirect(url_for("portal_home") + "#verify")
+
     @app.route("/verify/<certificate_id>", methods=["GET"])
     def verify_via_qr(certificate_id: str):
         """QR-based verification endpoint rendering the portal with immediate verification status."""
@@ -575,7 +580,12 @@ def create_app(config_class=Config) -> Flask:
         row = db.execute(
             "SELECT * FROM certificate_templates WHERE is_active = 1 ORDER BY id DESC LIMIT 1"
         ).fetchone()
-        return dict(row) if row else None
+        if not row:
+            return None
+        tpl = dict(row)
+        if not tpl.get("file_path") or not os.path.exists(tpl["file_path"]):
+            return None
+        return tpl
 
     @app.route("/admin/login", methods=["GET", "POST"])
     def admin_login():
@@ -1574,6 +1584,7 @@ def create_app(config_class=Config) -> Flask:
             return jsonify({"error": "Template file exceeds 10 MB limit."}), 400
 
         stored_name = f"tpl_{secrets.token_hex(8)}.{file_type}"
+        os.makedirs(app.config["TEMPLATES_UPLOAD_DIR"], exist_ok=True)
         dest_path = Path(app.config["TEMPLATES_UPLOAD_DIR"]) / stored_name
         with open(dest_path, "wb") as f:
             f.write(content)
@@ -2591,6 +2602,12 @@ def create_app(config_class=Config) -> Flask:
         )
         db.commit()
         return jsonify({"key_id": target["key_id"], "status": "revoked"}), 200
+
+    @app.errorhandler(413)
+    def handle_request_entity_too_large(e):
+        if request.path.startswith("/admin/api/") or request.path.startswith("/api/"):
+            return jsonify({"error": "Uploaded file is too large (maximum 16 MB)."}), 413
+        return ("Uploaded file is too large.", 413)
 
     return app
 

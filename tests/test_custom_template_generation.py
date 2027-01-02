@@ -423,24 +423,15 @@ def test_interactive_layout_editor_and_exact_pdf_coordinates(tpl_client):
     assert y_name > y_custom > y_cid
 
 
-def test_editor_hidden_on_initial_load_even_with_saved_template(tpl_client):
+def test_editor_visibility_lifecycle_and_jpg_upload(tpl_client):
     csrf = _login(tpl_client, "student_lead")
 
-    # Upload a valid PNG template so one exists in SQLite
-    up = tpl_client.post(
-        "/admin/api/templates/upload",
-        headers={"X-CSRF-Token": csrf},
-        data={"template_file": (BytesIO(_make_sample_png()), "saved_bg.png")},
-        content_type="multipart/form-data",
-    )
-    assert up.status_code == 201
+    # 1. Initially, no template is uploaded -> editor must be hidden
+    initial_html = tpl_client.get("/admin/generate").get_data(as_text=True)
+    assert 'id="placement-workspace" class="hidden"' in initial_html
+    assert "No Template Uploaded" in initial_html
 
-    # Reload /admin/generate: editor workspace must still be hidden by default
-    gen_html = tpl_client.get("/admin/generate").get_data(as_text=True)
-    assert 'id="placement-workspace" class="hidden"' in gen_html
-    assert "No Template Uploaded" in gen_html
-
-    # Invalid upload fails cleanly and preserves the existing saved template in DB
+    # 2. Invalid upload fails cleanly and keeps editor hidden
     bad_up = tpl_client.post(
         "/admin/api/templates/upload",
         headers={"X-CSRF-Token": csrf},
@@ -449,4 +440,36 @@ def test_editor_hidden_on_initial_load_even_with_saved_template(tpl_client):
     )
     assert bad_up.status_code == 400
     assert "Only PDF, PNG, and JPG templates are supported." in bad_up.get_json()["error"]
-    assert tpl_client.get("/admin/api/templates/layout").get_json()["template"]["name"] == "saved_bg.png"
+
+    # 3. Upload a valid JPG template -> editor becomes visible & reloads saved layout
+    jpg_img = Image.new("RGB", (1200, 850), (255, 255, 255))
+    jbuf = BytesIO()
+    jpg_img.save(jbuf, format="JPEG")
+    up_jpg = tpl_client.post(
+        "/admin/api/templates/upload",
+        headers={"X-CSRF-Token": csrf},
+        data={"template_file": (BytesIO(jbuf.getvalue()), "saved_bg.jpg")},
+        content_type="multipart/form-data",
+    )
+    assert up_jpg.status_code == 201
+    assert up_jpg.get_json()["template"]["file_type"] == "jpg"
+
+    reloaded_html = tpl_client.get("/admin/generate").get_data(as_text=True)
+    assert 'id="placement-workspace" class=""' in reloaded_html
+    assert "saved_bg.jpg" in reloaded_html
+
+    # 4. If template file is deleted/unavailable on disk -> editor hides again
+    with tpl_client.app.app_context():
+        db = get_db()
+        fpath = db.execute(
+            "SELECT file_path FROM certificate_templates WHERE is_active = 1"
+        ).fetchone()["file_path"]
+    from pathlib import Path
+    Path(fpath).unlink()
+
+    missing_html = tpl_client.get("/admin/generate").get_data(as_text=True)
+    assert 'id="placement-workspace" class="hidden"' in missing_html
+    assert "No Template Uploaded" in missing_html
+
+    # 5. /verify landing route redirects cleanly (no 404)
+    assert tpl_client.get("/verify").status_code == 302

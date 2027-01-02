@@ -1,8 +1,6 @@
 import base64
 from io import BytesIO
 import os
-import cv2
-import numpy as np
 from PIL import Image
 
 
@@ -24,6 +22,9 @@ def apply_magic_eraser(
     Reconstruct background ONLY inside the manually painted mask area.
     All pixels outside the mask are copied bit-for-bit from source_image_path.
     """
+    import cv2
+    import numpy as np
+
     if not os.path.exists(source_image_path):
         raise FileNotFoundError("Source template image not found.")
 

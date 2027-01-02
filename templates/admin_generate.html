@@ -20,8 +20,8 @@
         Upload a certificate template (PDF, PNG, or JPG), then drag, resize, and format every dynamic element directly on the certificate.
       </p>
     </div>
-    <span class="status-pill status-revoked" id="template-status-pill">
-      No Template Uploaded
+    <span class="status-pill {{ 'status-valid' if active_template else 'status-revoked' }}" id="template-status-pill">
+      {{ active_template.name if active_template else 'No Template Uploaded' }}
     </span>
   </div>
 
@@ -42,7 +42,7 @@
     </div>
   </div>
 
-  <div id="placement-workspace" class="hidden">
+  <div id="placement-workspace" class="{{ '' if active_template else 'hidden' }}">
     <!-- Editor Toolbar -->
     <div class="editor-toolbar" role="toolbar" aria-label="Certificate Layout Controls">
       <div class="toolbar-group">

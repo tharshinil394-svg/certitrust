@@ -40,7 +40,9 @@ class Config:
     # Hackathon certificate target
     HACKATHON_TARGET_CERTIFICATES = 400
 
-    # Session security defaults
+    # Session & upload limits
     SESSION_COOKIE_HTTPONLY = True
     SESSION_COOKIE_SAMESITE = "Lax"
     PERMANENT_SESSION_LIFETIME = timedelta(hours=2)
+    MAX_CONTENT_LENGTH = 16 * 1024 * 1024
+    SEND_FILE_MAX_AGE_DEFAULT = 3600
