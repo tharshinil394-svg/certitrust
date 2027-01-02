@@ -262,20 +262,31 @@ document.addEventListener("DOMContentLoaded", () => {
     return { serial_expression: expr, certificate_type: certType, label: expr };
   }
 
-  if (assignModeSelect) {
-    assignModeSelect.addEventListener("change", () => {
-      const mode = assignModeSelect.value;
-      const isRange = mode === "range";
-      if (rangeStartInput) rangeStartInput.classList.toggle("hidden", !isRange);
-      if (rangeEndInput) rangeEndInput.classList.toggle("hidden", !isRange);
-      if (serialExprInput) {
-        serialExprInput.classList.toggle("hidden", isRange);
-        serialExprInput.placeholder =
-          mode === "individual"
-            ? "e.g. 5, 13, 15, 27, 42"
-            : "e.g. 1-10, 13, 15, 30-40";
-      }
+  function setAssignMode(mode) {
+    if (assignModeSelect) assignModeSelect.value = mode;
+    const isRange = mode === "range";
+    if (rangeStartInput) rangeStartInput.classList.toggle("hidden", !isRange);
+    if (rangeEndInput) rangeEndInput.classList.toggle("hidden", !isRange);
+    if (serialExprInput) {
+      serialExprInput.classList.toggle("hidden", isRange);
+      serialExprInput.placeholder =
+        mode === "individual"
+          ? "e.g. 5, 13, 15, 27, 42"
+          : "e.g. 1-10, 13, 15, 30-40";
+    }
+    document.querySelectorAll(".assign-mode-tab").forEach((btn) => {
+      const active = btn.dataset.mode === mode;
+      btn.classList.toggle("btn-primary", active);
+      btn.classList.toggle("btn-outline", !active);
     });
+  }
+
+  document.querySelectorAll(".assign-mode-tab").forEach((btn) => {
+    btn.addEventListener("click", () => setAssignMode(btn.dataset.mode));
+  });
+
+  if (assignModeSelect) {
+    assignModeSelect.addEventListener("change", () => setAssignMode(assignModeSelect.value));
   }
 
   if (rangeTypeSelect && rangeCustomTypeInput) {

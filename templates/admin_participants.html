@@ -28,15 +28,20 @@
   </form>
 </section>
 
-<section class="panel" style="flex:0 0 auto;">
-  <div class="panel-header">
+<section class="panel" id="bulk-assignment-section" style="flex:0 0 auto;">
+  <div class="panel-header" style="flex-wrap:wrap; gap:10px;">
     <div>
       <h2>Bulk Certificate Assignment</h2>
       <p class="panel-sub">Assign certificate types using Range, Individual Serial Numbers, or Mixed selection.</p>
     </div>
+    <div style="display:flex; gap:6px; flex-wrap:wrap;" role="group" aria-label="Serial Selection Mode">
+      <button type="button" class="btn btn-primary btn-xs assign-mode-tab" data-mode="range">Range Selection</button>
+      <button type="button" class="btn btn-outline btn-xs assign-mode-tab" data-mode="individual">Individual Serial Numbers</button>
+      <button type="button" class="btn btn-outline btn-xs assign-mode-tab" data-mode="mixed">Mixed (Ranges + Individual)</button>
+    </div>
   </div>
   <div class="search-bar" style="align-items:center; flex-wrap:wrap;">
-    <select id="assign-mode" aria-label="Selection mode">
+    <select id="assign-mode" class="hidden" aria-label="Selection mode">
       <option value="range">Range Selection</option>
       <option value="individual">Individual Serial Numbers</option>
       <option value="mixed">Mixed (Ranges + Individual)</option>
@@ -373,5 +378,5 @@
 {% endblock %}
 
 {% block extra_js %}
-<script src="{{ url_for('static', filename='js/admin_participants.js') }}"></script>
+<script src="{{ url_for('static', filename='js/admin_participants.js', v='20270102') }}"></script>
 {% endblock %}
