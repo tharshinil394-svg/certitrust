@@ -2,6 +2,7 @@ document.addEventListener("DOMContentLoaded", () => {
   const searchForm = document.getElementById("participant-search-form");
   const searchInput = document.getElementById("search-participant-query");
   const statusFilter = document.getElementById("filter-participant-status");
+  const categoryFilter = document.getElementById("filter-participant-category");
   const resetBtn = document.getElementById("participant-reset-btn");
   const tbody = document.getElementById("participants-tbody");
   const noticeEl = document.getElementById("participant-notice");
@@ -11,8 +12,26 @@ document.addEventListener("DOMContentLoaded", () => {
   const bulkBar = document.getElementById("participant-bulk-bar");
   const selectedCountEl = document.getElementById("participant-selected-count");
   const openBulkEditBtn = document.getElementById("open-bulk-edit-btn");
+  const generateSelectedSerialsBtn = document.getElementById("generate-selected-serials-btn");
   const bulkDeleteBtn = document.getElementById("bulk-delete-participants-btn");
   const clearSelectionBtn = document.getElementById("clear-participant-selection-btn");
+
+  const rangeStartInput = document.getElementById("range-start");
+  const rangeEndInput = document.getElementById("range-end");
+  const rangeTypeSelect = document.getElementById("range-type");
+  const addRangeRuleBtn = document.getElementById("add-range-rule-btn");
+  const previewRangeBtn = document.getElementById("preview-range-btn");
+  const generateRangePdfsBtn = document.getElementById("generate-range-pdfs-btn");
+  const rangeOverlapWarning = document.getElementById("range-overlap-warning");
+  const rangeRulesList = document.getElementById("range-rules-list");
+
+  const rangePreviewModal = document.getElementById("range-preview-modal");
+  const rangePreviewSummary = document.getElementById("range-preview-summary");
+  const rangePreviewOverlapAlert = document.getElementById("range-preview-overlap-alert");
+  const rangePreviewTbody = document.getElementById("range-preview-tbody");
+  const confirmRangeApplyBtn = document.getElementById("confirm-range-apply-btn");
+  const closeRangePreviewBtn = document.getElementById("close-range-preview-modal");
+  const cancelRangePreviewBtn = document.getElementById("cancel-range-preview-modal");
 
   const importUpdatesBtn = document.getElementById("import-updates-btn");
   const bulkImportFile = document.getElementById("bulk-import-file");
@@ -54,6 +73,8 @@ document.addEventListener("DOMContentLoaded", () => {
   let pendingBulkUpdates = [];
   let pendingDeleteItems = [];
   let isImportPreviewMode = false;
+  let rangeRules = [];
+  let pendingRangeRules = [];
 
   function showNotice(msg) {
     if (!noticeEl) return;
@@ -63,6 +84,7 @@ document.addEventListener("DOMContentLoaded", () => {
 
   function getSelectedParticipants() {
     return Array.from(document.querySelectorAll(".participant-select-cb:checked")).map((cb) => ({
+      serial_number: Number(cb.dataset.serial || 0),
       certificate_id: cb.value,
       participant_name: cb.dataset.name || "",
       participant_email: cb.dataset.email || "",
@@ -120,16 +142,17 @@ document.addEventListener("DOMContentLoaded", () => {
   function renderRows(records) {
     tbody.innerHTML = "";
     if (!records || records.length === 0) {
-      tbody.innerHTML = `<tr><td colspan="8" class="empty-cell">No matching participant records found.</td></tr>`;
+      tbody.innerHTML = `<tr><td colspan="9" class="empty-cell">No matching participant records found.</td></tr>`;
       updateBulkBar();
       return;
     }
 
-    records.forEach((p) => {
+    records.forEach((p, idx) => {
       const tr = document.createElement("tr");
       const nextAction = p.status === "valid" ? "Revoke" : "Restore";
       tr.innerHTML = `
         <td><input type="checkbox" class="participant-select-cb" /></td>
+        <td class="mono"></td>
         <td></td>
         <td></td>
         <td></td>
@@ -147,6 +170,7 @@ document.addEventListener("DOMContentLoaded", () => {
       `;
       const cb = tr.querySelector(".participant-select-cb");
       cb.value = p.certificate_id;
+      cb.dataset.serial = String(p.serial_number ?? idx + 1);
       cb.dataset.name = p.participant_name;
       cb.dataset.email = p.participant_email;
       cb.dataset.team = p.team_name || "";
@@ -154,11 +178,12 @@ document.addEventListener("DOMContentLoaded", () => {
       cb.dataset.category = p.category || "Participation";
 
       const cells = tr.querySelectorAll("td");
-      cells[1].textContent = p.participant_name;
-      cells[2].textContent = p.participant_email;
-      cells[3].textContent = p.team_name || "—";
-      cells[4].textContent = p.category || "Participation";
-      cells[5].textContent = p.certificate_id;
+      cells[1].textContent = `#${p.serial_number ?? idx + 1}`;
+      cells[2].textContent = p.participant_name;
+      cells[3].textContent = p.participant_email;
+      cells[4].textContent = p.team_name || "—";
+      cells[5].textContent = p.category || "Participation";
+      cells[6].textContent = p.certificate_id;
 
       const editBtn = tr.querySelector(".edit-participant-btn");
       editBtn.dataset.certId = p.certificate_id;
@@ -184,14 +209,212 @@ document.addEventListener("DOMContentLoaded", () => {
   async function loadParticipants() {
     const q = searchInput ? searchInput.value.trim() : "";
     const status = statusFilter ? statusFilter.value : "all";
+    const category = categoryFilter ? categoryFilter.value : "all";
     const params = new URLSearchParams();
     if (q) params.set("q", q);
     if (status && status !== "all") params.set("status", status);
+    if (category && category !== "all") params.set("category", category);
 
     const resp = await fetch(`/admin/api/certificates?${params.toString()}`);
     if (!resp.ok) return;
     const data = await resp.json();
     renderRows(data.certificates);
+  }
+
+  function renderRangeRules() {
+    if (!rangeRulesList) return;
+    rangeRulesList.innerHTML = "";
+    const overlaps = [];
+    for (let i = 0; i < rangeRules.length; i++) {
+      for (let j = i + 1; j < rangeRules.length; j++) {
+        const a = rangeRules[i];
+        const b = rangeRules[j];
+        if (a.start_serial <= b.end_serial && b.start_serial <= a.end_serial) {
+          overlaps.push(`Overlap detected: ${a.start_serial}–${a.end_serial} (${a.certificate_type}) and ${b.start_serial}–${b.end_serial} (${b.certificate_type})`);
+        }
+      }
+    }
+    if (rangeOverlapWarning) {
+      if (overlaps.length > 0) {
+        rangeOverlapWarning.textContent = overlaps.join(" | ");
+        rangeOverlapWarning.classList.remove("hidden");
+      } else {
+        rangeOverlapWarning.classList.add("hidden");
+      }
+    }
+    rangeRules.forEach((rule, idx) => {
+      const chip = document.createElement("span");
+      chip.className = "status-pill status-valid";
+      chip.style.display = "inline-flex";
+      chip.style.alignItems = "center";
+      chip.style.gap = "6px";
+      chip.innerHTML = `<span></span><button type="button" class="remove-rule-btn" style="border:none;background:none;cursor:pointer;font-weight:700;" aria-label="Remove rule">×</button>`;
+      chip.querySelector("span").textContent = `${rule.start_serial}–${rule.end_serial}: ${rule.certificate_type}`;
+      chip.querySelector(".remove-rule-btn").addEventListener("click", () => {
+        rangeRules.splice(idx, 1);
+        renderRangeRules();
+      });
+      rangeRulesList.appendChild(chip);
+    });
+  }
+
+  if (addRangeRuleBtn) {
+    addRangeRuleBtn.addEventListener("click", () => {
+      const s = parseInt(rangeStartInput.value, 10);
+      const e = parseInt(rangeEndInput.value, 10);
+      const t = rangeTypeSelect.value;
+      if (!s || !e || s < 1 || e < s) {
+        showNotice("Enter a valid serial number range (Start >= 1 and End >= Start).");
+        return;
+      }
+      rangeRules.push({ start_serial: s, end_serial: e, certificate_type: t });
+      rangeStartInput.value = "";
+      rangeEndInput.value = "";
+      renderRangeRules();
+    });
+  }
+
+  [closeRangePreviewBtn, cancelRangePreviewBtn].forEach((el) => el && el.addEventListener("click", () => rangePreviewModal.classList.add("hidden")));
+
+  if (previewRangeBtn) {
+    previewRangeBtn.addEventListener("click", async () => {
+      let rulesToPreview = [...rangeRules];
+      if (rulesToPreview.length === 0) {
+        const s = parseInt(rangeStartInput.value, 10);
+        const e = parseInt(rangeEndInput.value, 10);
+        const t = rangeTypeSelect.value;
+        if (!s || !e || s < 1 || e < s) {
+          showNotice("Enter a valid Start and End serial number or add range rules first.");
+          return;
+        }
+        rulesToPreview = [{ start_serial: s, end_serial: e, certificate_type: t }];
+      }
+      const resp = await fetch("/admin/api/participants/range-preview", {
+        method: "POST",
+        headers: {
+          "Content-Type": "application/json",
+          "X-CSRF-Token": window.CERTITRUST_CSRF_TOKEN,
+        },
+        body: JSON.stringify({ ranges: rulesToPreview }),
+      });
+      const data = await resp.json();
+      if (!resp.ok) {
+        showNotice(data.error || "Unable to preview serial range.");
+        return;
+      }
+      pendingRangeRules = rulesToPreview;
+      const summaryParts = data.ranges_summary.map((r) => `${r.start_serial}–${r.end_serial} → ${r.certificate_type} (${r.matched_count})`);
+      rangePreviewSummary.textContent = `Ranges: ${summaryParts.join(", ")} | Total Participants Found: ${data.total_matched}`;
+      if (data.has_overlaps) {
+        rangePreviewOverlapAlert.textContent = `Warning: ${data.overlaps.join(" | ")}. Remove or fix overlapping ranges before applying.`;
+        rangePreviewOverlapAlert.classList.remove("hidden");
+        confirmRangeApplyBtn.disabled = true;
+      } else {
+        rangePreviewOverlapAlert.classList.add("hidden");
+        confirmRangeApplyBtn.disabled = data.total_matched === 0;
+      }
+      rangePreviewTbody.innerHTML = "";
+      if (data.participants.length === 0) {
+        rangePreviewTbody.innerHTML = `<tr><td colspan="4" class="empty-cell">No participants found in the selected serial range(s).</td></tr>`;
+      } else {
+        data.participants.forEach((p) => {
+          const tr = document.createElement("tr");
+          tr.innerHTML = `<td class="mono"></td><td></td><td></td><td></td>`;
+          const tds = tr.querySelectorAll("td");
+          tds[0].textContent = `#${p.serial_number}`;
+          tds[1].textContent = p.participant_name;
+          tds[2].textContent = p.current_type;
+          tds[3].textContent = p.new_type;
+          rangePreviewTbody.appendChild(tr);
+        });
+      }
+      rangePreviewModal.classList.remove("hidden");
+    });
+  }
+
+  if (confirmRangeApplyBtn) {
+    confirmRangeApplyBtn.addEventListener("click", async () => {
+      if (!pendingRangeRules.length) return;
+      confirmRangeApplyBtn.disabled = true;
+      try {
+        const resp = await fetch("/admin/api/participants/range-apply", {
+          method: "POST",
+          headers: {
+            "Content-Type": "application/json",
+            "X-CSRF-Token": window.CERTITRUST_CSRF_TOKEN,
+          },
+          body: JSON.stringify({ ranges: pendingRangeRules, regenerate_pdfs: true }),
+        });
+        const data = await resp.json();
+        if (resp.ok) {
+          rangePreviewModal.classList.add("hidden");
+          rangeRules = [];
+          renderRangeRules();
+          await loadParticipants();
+          showNotice(`Assigned certificate types to ${data.updated_count} participant(s) and updated signed certificates.`);
+        } else {
+          showNotice(data.error || "Failed to apply range assignment.");
+        }
+      } finally {
+        confirmRangeApplyBtn.disabled = false;
+      }
+    });
+  }
+
+  if (generateRangePdfsBtn) {
+    generateRangePdfsBtn.addEventListener("click", async () => {
+      const s = parseInt(rangeStartInput.value, 10);
+      const e = parseInt(rangeEndInput.value, 10);
+      if (!s || !e || s < 1 || e < s) {
+        showNotice("Enter a valid Start and End serial number to generate PDFs for that range.");
+        return;
+      }
+      generateRangePdfsBtn.disabled = true;
+      try {
+        const resp = await fetch("/admin/api/generate/by-serial", {
+          method: "POST",
+          headers: {
+            "Content-Type": "application/json",
+            "X-CSRF-Token": window.CERTITRUST_CSRF_TOKEN,
+          },
+          body: JSON.stringify({ start_serial: s, end_serial: e }),
+        });
+        const data = await resp.json();
+        if (resp.ok) {
+          showNotice(`Generated ${data.generated_count} certificate PDF(s) for serial range ${s}–${e}.`);
+        } else {
+          showNotice(data.error || "Unable to generate range PDFs.");
+        }
+      } finally {
+        generateRangePdfsBtn.disabled = false;
+      }
+    });
+  }
+
+  if (generateSelectedSerialsBtn) {
+    generateSelectedSerialsBtn.addEventListener("click", async () => {
+      const sns = getSelectedParticipants().map((p) => p.serial_number).filter((n) => n > 0);
+      if (!sns.length) return;
+      generateSelectedSerialsBtn.disabled = true;
+      try {
+        const resp = await fetch("/admin/api/generate/by-serial", {
+          method: "POST",
+          headers: {
+            "Content-Type": "application/json",
+            "X-CSRF-Token": window.CERTITRUST_CSRF_TOKEN,
+          },
+          body: JSON.stringify({ serial_numbers: sns }),
+        });
+        const data = await resp.json();
+        if (resp.ok) {
+          showNotice(`Generated ${data.generated_count} certificate PDF(s) for selected serial numbers.`);
+        } else {
+          showNotice(data.error || "Unable to generate selected PDFs.");
+        }
+      } finally {
+        generateSelectedSerialsBtn.disabled = false;
+      }
+    });
   }
 
   function openBulkEditModal(selected) {
@@ -470,10 +693,15 @@ document.addEventListener("DOMContentLoaded", () => {
     statusFilter.addEventListener("change", loadParticipants);
   }
 
+  if (categoryFilter) {
+    categoryFilter.addEventListener("change", loadParticipants);
+  }
+
   if (resetBtn) {
     resetBtn.addEventListener("click", () => {
       if (searchInput) searchInput.value = "";
       if (statusFilter) statusFilter.value = "all";
+      if (categoryFilter) categoryFilter.value = "all";
       loadParticipants();
     });
   }

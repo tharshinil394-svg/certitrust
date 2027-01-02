@@ -348,3 +348,160 @@ def test_certificate_and_participant_management_crud_and_bulk(admin_client):
     stats = admin_client.get("/admin/api/stats").get_json()["stats"]
     assert stats["deleted_certificates"] == 3
     assert stats["certificates_generated"] == 1  # Only CT-2027-0002 remains
+
+
+def test_serial_number_100_participants_and_range_assignment(tmp_path):
+    import re
+
+    class SerialConfig(Config):
+        TESTING = True
+        DATABASE_PATH = str(tmp_path / "test_serial_100.db")
+        KEYS_DIR = str(tmp_path / "keys")
+        PRIVATE_KEY_PATH = str(tmp_path / "keys" / "priv.pem")
+        PUBLIC_KEY_PATH = str(tmp_path / "keys" / "pub.pem")
+        CERTIFICATES_DIR = str(tmp_path / "certs")
+        SECRET_KEY = "test-serial-secret"
+
+    test_app = create_app(SerialConfig)
+    with test_app.app_context():
+        db = get_db()
+        db.execute(
+            """
+            INSERT INTO admins (username, email, password_hash, full_name, role, is_active)
+            VALUES (?, ?, ?, ?, 'student_admin', 1)
+            """,
+            ("sadmin", "sadmin@skct.edu.in", generate_password_hash("StrongPass!1"), "Student Admin"),
+        )
+        db.execute(
+            "INSERT INTO events (event_name, event_date, organizer) VALUES (?, ?, ?)",
+            ("JANUS 2027", "2027-01-15", "SKCT Committee"),
+        )
+        db.commit()
+
+    with test_app.test_client() as client:
+        login_html = client.get("/admin/login").get_data(as_text=True)
+        csrf = re.search(r'name="csrf_token"\s+value="([^"]+)"', login_html).group(1)
+        client.post(
+            "/admin/login",
+            data={"csrf_token": csrf, "identifier": "sadmin", "password": "StrongPass!1"},
+        )
+        part_html = client.get("/admin/participants").get_data(as_text=True)
+        api_csrf = re.search(r'window\.CERTITRUST_CSRF_TOKEN\s*=\s*"([^"]+)"', part_html).group(1)
+
+        # Generate 100 dummy participants via chunked job (serial numbers 1..100)
+        records = [
+            {
+                "participant_name": f"Dummy Participant {i:03d}",
+                "participant_email": f"dummy{i:03d}@skct.edu.in",
+                "certificate_type": "Participation",
+            }
+            for i in range(1, 101)
+        ]
+        job_resp = client.post(
+            "/admin/api/generate/jobs",
+            headers={"X-CSRF-Token": api_csrf},
+            json={"records": records},
+        )
+        assert job_resp.status_code == 201
+        job_id = job_resp.get_json()["job_id"]
+        for _ in range(4):
+            proc = client.post(
+                f"/admin/api/generate/jobs/{job_id}/process",
+                headers={"X-CSRF-Token": api_csrf},
+                json={"chunk_size": 25},
+            )
+            assert proc.status_code == 200
+
+        all_certs = client.get("/admin/api/certificates").get_json()["certificates"]
+        assert len(all_certs) == 100
+        assert [c["serial_number"] for c in all_certs] == list(range(1, 101))
+
+        # Overlap detection warning
+        overlap_resp = client.post(
+            "/admin/api/participants/range-preview",
+            headers={"X-CSRF-Token": api_csrf},
+            json={
+                "ranges": [
+                    {"start_serial": 1, "end_serial": 10, "certificate_type": "Winner"},
+                    {"start_serial": 8, "end_serial": 15, "certificate_type": "Runner-up"},
+                ]
+            },
+        )
+        assert overlap_resp.status_code == 200
+        assert overlap_resp.get_json()["has_overlaps"] is True
+
+        # Non-overlapping multiple ranges for all 100 participants
+        ranges = [
+            {"start_serial": 1, "end_serial": 10, "certificate_type": "Winner"},
+            {"start_serial": 11, "end_serial": 19, "certificate_type": "Runner-up"},
+            {"start_serial": 20, "end_serial": 30, "certificate_type": "Participation"},
+            {"start_serial": 31, "end_serial": 50, "certificate_type": "Volunteer"},
+            {"start_serial": 51, "end_serial": 100, "certificate_type": "Participant"},
+        ]
+        prev = client.post(
+            "/admin/api/participants/range-preview",
+            headers={"X-CSRF-Token": api_csrf},
+            json={"ranges": ranges},
+        )
+        assert prev.status_code == 200
+        prev_data = prev.get_json()
+        assert prev_data["has_overlaps"] is False
+        assert prev_data["total_matched"] == 100
+
+        apply_resp = client.post(
+            "/admin/api/participants/range-apply",
+            headers={"X-CSRF-Token": api_csrf},
+            json={"ranges": ranges, "regenerate_pdfs": True},
+        )
+        assert apply_resp.status_code == 200
+        assert apply_resp.get_json()["updated_count"] == 100
+
+        # Verify every range assignment
+        updated_certs = client.get("/admin/api/certificates").get_json()["certificates"]
+        by_sn = {c["serial_number"]: c for c in updated_certs}
+        for sn in range(1, 11):
+            assert by_sn[sn]["category"] == "Winner"
+        for sn in range(11, 20):
+            assert by_sn[sn]["category"] == "Runner-up"
+        for sn in range(20, 31):
+            assert by_sn[sn]["category"] == "Participation"
+        for sn in range(31, 51):
+            assert by_sn[sn]["category"] == "Volunteer"
+        for sn in range(51, 101):
+            assert by_sn[sn]["category"] == "Participant"
+
+        # Search by serial number & filter by certificate type
+        sn_search = client.get("/admin/api/certificates?q=15").get_json()["certificates"]
+        assert any(c["serial_number"] == 15 for c in sn_search)
+        winners = client.get("/admin/api/certificates?category=Winner").get_json()["certificates"]
+        assert len(winners) == 10
+
+        # Generate PDFs for selected serial range 1..10 without duplicating records
+        gen_range = client.post(
+            "/admin/api/generate/by-serial",
+            headers={"X-CSRF-Token": api_csrf},
+            json={"start_serial": 1, "end_serial": 10},
+        )
+        assert gen_range.status_code == 200
+        assert gen_range.get_json()["generated_count"] == 10
+        assert len(client.get("/admin/api/certificates").get_json()["certificates"]) == 100
+
+        # Delete serial #5 and verify remaining serial numbers are NOT renumbered
+        cid_5 = by_sn[5]["certificate_id"]
+        del_5 = client.delete(
+            f"/admin/api/certificates/{cid_5}",
+            headers={"X-CSRF-Token": api_csrf},
+            json={"reason": "Serial stability check"},
+        )
+        assert del_5.status_code == 200
+        remaining = client.get("/admin/api/certificates").get_json()["certificates"]
+        remaining_sns = [c["serial_number"] for c in remaining]
+        assert 5 not in remaining_sns
+        assert 6 in remaining_sns
+        assert 100 in remaining_sns
+        assert len(remaining) == 99
+
+        # Spot-check verification of updated certificates
+        assert client.get(f"/api/verify/{by_sn[1]['certificate_id']}").get_json()["status"] == "VALID"
+        assert client.get(f"/api/verify/{by_sn[55]['certificate_id']}").get_json()["status"] == "VALID"
+        assert client.get(f"/api/verify/{cid_5}").get_json()["status"] == "INVALID"

@@ -49,6 +49,30 @@ def init_db() -> None:
         db.execute(
             "ALTER TABLE certificates ADD COLUMN reissued_from TEXT"
         )
+    if "serial_number" not in cert_cols:
+        db.execute(
+            "ALTER TABLE certificates ADD COLUMN serial_number INTEGER"
+        )
+
+    # Backfill stable serial numbers for any existing rows that do not have one yet
+    missing_serials = db.execute(
+        "SELECT id FROM certificates WHERE serial_number IS NULL ORDER BY id ASC"
+    ).fetchall()
+    if missing_serials:
+        max_row = db.execute(
+            "SELECT COALESCE(MAX(serial_number), 0) AS max_sn FROM certificates"
+        ).fetchone()
+        next_sn = int(max_row["max_sn"]) + 1
+        for r in missing_serials:
+            db.execute(
+                "UPDATE certificates SET serial_number = ? WHERE id = ?",
+                (next_sn, r["id"]),
+            )
+            next_sn += 1
+
+    db.execute(
+        "CREATE UNIQUE INDEX IF NOT EXISTS idx_certificates_serial_number ON certificates(serial_number)"
+    )
 
     admin_cols = {
         row["name"]

@@ -28,24 +28,57 @@
   </form>
 </section>
 
+<section class="panel" style="flex:0 0 auto;">
+  <div class="panel-header">
+    <div>
+      <h2>Bulk Certificate Assignment</h2>
+      <p class="panel-sub">Assign certificate types by serial number range (e.g. 1–10 Winner, 11–20 Runner-up).</p>
+    </div>
+  </div>
+  <div class="search-bar" style="align-items:center;">
+    <input type="number" id="range-start" min="1" placeholder="Start S.No. (e.g. 1)" style="width:150px;" />
+    <input type="number" id="range-end" min="1" placeholder="End S.No. (e.g. 10)" style="width:150px;" />
+    <select id="range-type" aria-label="Certificate type for range">
+      <option value="Winner">Winner</option>
+      <option value="Runner-up">Runner-up</option>
+      <option value="Participation">Participation</option>
+      <option value="Volunteer">Volunteer</option>
+      <option value="Participant">Participant</option>
+    </select>
+    <button type="button" class="btn btn-outline btn-sm" id="add-range-rule-btn">Add Range Rule</button>
+    <button type="button" class="btn btn-primary btn-sm" id="preview-range-btn">Apply</button>
+    <button type="button" class="btn btn-outline btn-sm" id="generate-range-pdfs-btn">Generate Range PDFs</button>
+  </div>
+  <div id="range-overlap-warning" class="notice-banner hidden" style="margin-top:10px; background:#fef2f2; border-color:#fecaca; color:#b91c1c;"></div>
+  <div id="range-rules-list" style="display:flex; gap:8px; flex-wrap:wrap; margin-top:10px;"></div>
+</section>
+
 <section class="panel panel-fill">
   <div class="panel-header records-header">
     <div>
       <h2>Participant Records</h2>
-      <p class="panel-sub">Search by participant name, email, team, or Certificate ID.</p>
+      <p class="panel-sub">Search by serial number, participant name, email, team, or Certificate ID.</p>
     </div>
 
     <form id="participant-search-form" class="search-bar">
       <input
         type="text"
         id="search-participant-query"
-        placeholder="Search by Name, Email, Team, or ID"
+        placeholder="Search by S.No., Name, Email, Team, or ID"
         aria-label="Search participants"
       />
       <select id="filter-participant-status" aria-label="Filter by certificate status">
         <option value="all">All Statuses</option>
         <option value="valid">Valid</option>
         <option value="revoked">Revoked</option>
+      </select>
+      <select id="filter-participant-category" aria-label="Filter by certificate type">
+        <option value="all">All Types</option>
+        <option value="Winner">Winner</option>
+        <option value="Runner-up">Runner-up</option>
+        <option value="Participation">Participation</option>
+        <option value="Volunteer">Volunteer</option>
+        <option value="Participant">Participant</option>
       </select>
       <button type="submit" class="btn btn-primary btn-sm" id="participant-search-btn">Search</button>
       <button type="button" class="btn btn-outline btn-sm" id="participant-reset-btn">Reset</button>
@@ -56,6 +89,7 @@
     <span><strong id="participant-selected-count">0</strong> participant(s) selected</span>
     <div class="bulk-toolbar-actions">
       <button type="button" class="btn btn-primary btn-xs" id="open-bulk-edit-btn">Bulk Edit Selected</button>
+      <button type="button" class="btn btn-outline btn-xs" id="generate-selected-serials-btn">Generate Selected PDFs</button>
       <button type="button" class="btn btn-danger btn-xs" id="bulk-delete-participants-btn">Delete Selected</button>
       <button type="button" class="btn btn-outline btn-xs" id="clear-participant-selection-btn">Clear Selection</button>
     </div>
@@ -66,6 +100,7 @@
       <thead>
         <tr>
           <th style="width:36px;"><input type="checkbox" id="select-all-participants" aria-label="Select all participants" /></th>
+          <th>S.No.</th>
           <th>Participant Name</th>
           <th>Email</th>
           <th>Team</th>
@@ -79,7 +114,8 @@
         {% if participants %}
           {% for p in participants %}
           <tr>
-            <td><input type="checkbox" class="participant-select-cb" value="{{ p.certificate_id }}" data-name="{{ p.participant_name }}" data-email="{{ p.participant_email }}" data-team="{{ p.team_name or '' }}" data-project="{{ p.project_title or '' }}" data-category="{{ p.category }}" aria-label="Select {{ p.participant_name }}" /></td>
+            <td><input type="checkbox" class="participant-select-cb" value="{{ p.certificate_id }}" data-serial="{{ p.serial_number or loop.index }}" data-name="{{ p.participant_name }}" data-email="{{ p.participant_email }}" data-team="{{ p.team_name or '' }}" data-project="{{ p.project_title or '' }}" data-category="{{ p.category }}" aria-label="Select {{ p.participant_name }}" /></td>
+            <td class="mono">#{{ p.serial_number or loop.index }}</td>
             <td>{{ p.participant_name }}</td>
             <td>{{ p.participant_email }}</td>
             <td>{{ p.team_name or '—' }}</td>
@@ -134,7 +170,7 @@
           {% endfor %}
         {% else %}
           <tr>
-            <td colspan="8" class="empty-cell">No participant records found.</td>
+            <td colspan="9" class="empty-cell">No participant records found.</td>
           </tr>
         {% endif %}
       </tbody>
@@ -264,6 +300,35 @@
         <button type="button" class="btn btn-outline btn-sm" id="back-bulk-edit-btn">Back</button>
         <button type="button" class="btn btn-primary btn-sm" id="confirm-bulk-edit-btn">Confirm &amp; Apply Updates</button>
       </div>
+    </div>
+  </div>
+</div>
+
+<!-- Range Assignment Preview Modal -->
+<div id="range-preview-modal" class="modal-backdrop hidden" role="dialog" aria-modal="true" aria-labelledby="range-preview-title">
+  <div class="modal-card modal-card-wide">
+    <div class="modal-header">
+      <h3 id="range-preview-title">Preview Serial Range Certificate Assignment</h3>
+      <button type="button" class="btn btn-outline btn-xs" id="close-range-preview-modal">Cancel</button>
+    </div>
+    <p id="range-preview-summary" style="margin:0 0 8px; color:#0f2942; font-weight:600;"></p>
+    <div id="range-preview-overlap-alert" class="notice-banner hidden" style="margin-bottom:10px; background:#fef2f2; border-color:#fecaca; color:#b91c1c;"></div>
+    <div class="table-scroll" style="max-height:290px; border:1px solid #e2e8f0; border-radius:8px;">
+      <table class="records-table">
+        <thead>
+          <tr>
+            <th>S.No.</th>
+            <th>Participant Name</th>
+            <th>Current Certificate Type</th>
+            <th>New Certificate Type</th>
+          </tr>
+        </thead>
+        <tbody id="range-preview-tbody"></tbody>
+      </table>
+    </div>
+    <div class="modal-actions">
+      <button type="button" class="btn btn-outline btn-sm" id="cancel-range-preview-modal">Cancel</button>
+      <button type="button" class="btn btn-primary btn-sm" id="confirm-range-apply-btn">Confirm &amp; Apply Assignment</button>
     </div>
   </div>
 </div>

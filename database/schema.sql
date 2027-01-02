@@ -47,6 +47,7 @@ CREATE TABLE IF NOT EXISTS events (
 -- 3. Certificates table storing participant details, SHA-256 hash, Ed25519 signature, and revocation state
 CREATE TABLE IF NOT EXISTS certificates (
     id INTEGER PRIMARY KEY AUTOINCREMENT,
+    serial_number INTEGER UNIQUE,
     certificate_id TEXT NOT NULL UNIQUE,
     event_id INTEGER,
     participant_name TEXT NOT NULL,

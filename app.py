@@ -976,10 +976,10 @@ def create_app(config_class=Config) -> Flask:
         event = _get_active_event(db)
         certs = db.execute(
             """
-            SELECT certificate_id, participant_name, participant_email, team_name, project_title,
+            SELECT serial_number, certificate_id, participant_name, participant_email, team_name, project_title,
                    category, issue_date, status, reissued_from, COALESCE(download_count, 0) AS download_count
             FROM certificates
-            ORDER BY id DESC
+            ORDER BY COALESCE(serial_number, id) ASC, id ASC
             LIMIT 500
             """
         ).fetchall()
@@ -1000,10 +1000,10 @@ def create_app(config_class=Config) -> Flask:
         event = _get_active_event(db)
         participants = db.execute(
             """
-            SELECT certificate_id, participant_name, participant_email, team_name, project_title,
+            SELECT serial_number, certificate_id, participant_name, participant_email, team_name, project_title,
                    category, issue_date, status, reissued_from
             FROM certificates
-            ORDER BY id DESC
+            ORDER BY COALESCE(serial_number, id) ASC, id ASC
             LIMIT 500
             """
         ).fetchall()
@@ -1015,6 +1015,12 @@ def create_app(config_class=Config) -> Flask:
             csrf_token=_get_csrf_token(),
             active_page="participants",
         )
+
+    def _next_serial_number(db) -> int:
+        row = db.execute(
+            "SELECT COALESCE(MAX(serial_number), 0) AS max_sn FROM certificates"
+        ).fetchone()
+        return int(row["max_sn"]) + 1
 
     @app.route("/admin/api/participants", methods=["POST"])
     @admin_required
@@ -1028,6 +1034,7 @@ def create_app(config_class=Config) -> Flask:
         name = (data.get("participant_name") or "").strip()
         email = (data.get("participant_email") or "").strip().lower()
         team = (data.get("team_name") or "").strip() or None
+        project_title = (data.get("project_title") or "").strip() or None
         category = (data.get("certificate_type") or "Participation").strip() or "Participation"
 
         if len(name) < 2 or "@" not in email or "." not in email:
@@ -1050,6 +1057,7 @@ def create_app(config_class=Config) -> Flask:
             )
             event_id = cur_evt.lastrowid
 
+        serial_num = _next_serial_number(db)
         cert_id = _generate_unpredictable_cert_id(db)
         issue_date = date.today().isoformat()
         active_key = _get_active_signing_key(app, db)
@@ -1085,18 +1093,20 @@ def create_app(config_class=Config) -> Flask:
         db.execute(
             """
             INSERT INTO certificates (
-                certificate_id, event_id, participant_name, participant_email,
-                team_name, category, issue_date, payload_hash, digital_signature,
+                serial_number, certificate_id, event_id, participant_name, participant_email,
+                team_name, project_title, category, issue_date, payload_hash, digital_signature,
                 key_id, pdf_path, qr_data, status, issued_by
             )
-            VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, 'valid', ?)
+            VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, 'valid', ?)
             """,
             (
+                serial_num,
                 cert_id,
                 event_id,
                 name,
                 email,
                 team,
+                project_title,
                 category,
                 issue_date,
                 payload_hash,
@@ -1113,11 +1123,18 @@ def create_app(config_class=Config) -> Flask:
             "PARTICIPANT_ADDED",
             "certificate",
             cert_id,
-            f"Added participant {name} ({email})",
+            f"Added participant #{serial_num} {name} ({email})",
             request.remote_addr,
         )
         db.commit()
-        return jsonify({"certificate_id": cert_id, "participant_name": name, "status": "valid"}), 201
+        return jsonify(
+            {
+                "serial_number": serial_num,
+                "certificate_id": cert_id,
+                "participant_name": name,
+                "status": "valid",
+            }
+        ), 201
 
     def _remove_certificate_pdf(cert_row) -> None:
         """Delete any cached PDF file associated with a certificate record."""
@@ -1186,10 +1203,13 @@ def create_app(config_class=Config) -> Flask:
             prepared_template=prepared_tpl,
         )
 
+        kept_serial = old_row["serial_number"] if "serial_number" in old_row.keys() and old_row["serial_number"] is not None else _next_serial_number(db)
+
         db.execute(
             """
             UPDATE certificates
-            SET status = 'revoked',
+            SET serial_number = NULL,
+                status = 'revoked',
                 revocation_reason = ?,
                 revoked_at = CURRENT_TIMESTAMP,
                 revoked_by = ?,
@@ -1203,14 +1223,15 @@ def create_app(config_class=Config) -> Flask:
         db.execute(
             """
             INSERT INTO certificates (
-                certificate_id, event_id, participant_name, participant_email,
+                serial_number, certificate_id, event_id, participant_name, participant_email,
                 team_name, project_title, category, issue_date,
                 payload_hash, digital_signature, key_id, pdf_path, qr_data,
                 status, issued_by, reissued_from
             )
-            VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, 'valid', ?, ?)
+            VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, 'valid', ?, ?)
             """,
             (
+                kept_serial,
                 new_cert_id,
                 old_row["event_id"],
                 new_name,
@@ -1608,6 +1629,296 @@ def create_app(config_class=Config) -> Flask:
             }
         ), 200
 
+    def _parse_and_validate_ranges(raw_ranges) -> tuple[list[dict], list[str], str | None]:
+        """Validate serial number range rules and detect overlaps."""
+        if not isinstance(raw_ranges, list) or len(raw_ranges) == 0:
+            return [], [], "Please provide at least one serial number range."
+
+        parsed: list[dict] = []
+        for idx, item in enumerate(raw_ranges, start=1):
+            try:
+                start_sn = int(item.get("start_serial"))
+                end_sn = int(item.get("end_serial"))
+            except (TypeError, ValueError):
+                return [], [], f"Rule #{idx}: Starting and ending serial numbers must be integers."
+            cert_type = str(item.get("certificate_type") or "").strip()
+            if start_sn < 1 or end_sn < start_sn:
+                return [], [], f"Rule #{idx}: Invalid range ({start_sn}–{end_sn}). Start must be >= 1 and <= End."
+            if not cert_type:
+                return [], [], f"Rule #{idx}: Certificate type is required."
+            parsed.append(
+                {
+                    "start_serial": start_sn,
+                    "end_serial": end_sn,
+                    "certificate_type": cert_type,
+                }
+            )
+
+        overlaps: list[str] = []
+        for i in range(len(parsed)):
+            for j in range(i + 1, len(parsed)):
+                a, b = parsed[i], parsed[j]
+                if a["start_serial"] <= b["end_serial"] and b["start_serial"] <= a["end_serial"]:
+                    overlaps.append(
+                        f"Range {a['start_serial']}–{a['end_serial']} ({a['certificate_type']}) overlaps with {b['start_serial']}–{b['end_serial']} ({b['certificate_type']})"
+                    )
+        return parsed, overlaps, None
+
+    @app.route("/admin/api/participants/range-preview", methods=["POST"])
+    @admin_required
+    @role_required("student_admin", "admin", "super_admin")
+    def admin_range_assignment_preview():
+        """Preview serial-number-range certificate type assignments and detect overlaps."""
+        if not _validate_csrf():
+            return jsonify({"error": "Invalid or expired security token."}), 400
+
+        payload = request.get_json(silent=True) or {}
+        ranges, overlaps, err = _parse_and_validate_ranges(payload.get("ranges"))
+        if err:
+            return jsonify({"error": err}), 400
+
+        db = get_db()
+        matched_map: dict[int, dict] = {}
+        range_summaries: list[dict] = []
+
+        for r in ranges:
+            rows = db.execute(
+                """
+                SELECT serial_number, certificate_id, participant_name, participant_email, category
+                FROM certificates
+                WHERE serial_number BETWEEN ? AND ?
+                ORDER BY serial_number ASC
+                """,
+                (r["start_serial"], r["end_serial"]),
+            ).fetchall()
+            range_summaries.append(
+                {
+                    "start_serial": r["start_serial"],
+                    "end_serial": r["end_serial"],
+                    "certificate_type": r["certificate_type"],
+                    "matched_count": len(rows),
+                }
+            )
+            for row in rows:
+                sn = int(row["serial_number"])
+                matched_map[sn] = {
+                    "serial_number": sn,
+                    "certificate_id": row["certificate_id"],
+                    "participant_name": row["participant_name"],
+                    "participant_email": row["participant_email"],
+                    "current_type": row["category"],
+                    "new_type": r["certificate_type"],
+                }
+
+        participants = [matched_map[sn] for sn in sorted(matched_map.keys())]
+        return jsonify(
+            {
+                "ranges_summary": range_summaries,
+                "overlaps": overlaps,
+                "has_overlaps": len(overlaps) > 0,
+                "total_matched": len(participants),
+                "participants": participants,
+            }
+        ), 200
+
+    @app.route("/admin/api/participants/range-apply", methods=["POST"])
+    @admin_required
+    @role_required("student_admin", "admin", "super_admin")
+    def admin_range_assignment_apply():
+        """Apply serial-number-range certificate type assignments in a single transaction."""
+        if not _validate_csrf():
+            return jsonify({"error": "Invalid or expired security token."}), 400
+
+        payload = request.get_json(silent=True) or {}
+        ranges, overlaps, err = _parse_and_validate_ranges(payload.get("ranges"))
+        if err:
+            return jsonify({"error": err}), 400
+        if overlaps and not payload.get("allow_overlaps", False):
+            return jsonify({"error": overlaps[0], "overlaps": overlaps}), 400
+
+        regenerate_pdfs = bool(payload.get("regenerate_pdfs", True))
+        db = get_db()
+        active_key = _get_active_signing_key(app, db)
+        priv_key = load_private_key(active_key["private_key_path"])
+        active_template = _get_active_template(db)
+        prepared_tpl = PreparedTemplate(active_template) if (regenerate_pdfs and active_template) else None
+
+        target_updates: dict[int, tuple[object, str]] = {}
+        for r in ranges:
+            rows = db.execute(
+                """
+                SELECT c.*, COALESCE(e.event_name, 'JANUS 2027') AS event_name,
+                       COALESCE(e.event_date, c.issue_date) AS event_date
+                FROM certificates c
+                LEFT JOIN events e ON c.event_id = e.id
+                WHERE c.serial_number BETWEEN ? AND ?
+                ORDER BY c.serial_number ASC
+                """,
+                (r["start_serial"], r["end_serial"]),
+            ).fetchall()
+            for row in rows:
+                target_updates[int(row["serial_number"])] = (row, r["certificate_type"])
+
+        if not target_updates:
+            return jsonify({"error": "No participants found in the specified serial number range(s)."}), 404
+
+        updated_count = 0
+        try:
+            db.execute("BEGIN")
+            for sn in sorted(target_updates.keys()):
+                row, new_type = target_updates[sn]
+                new_hash = compute_payload_hash(
+                    certificate_id=row["certificate_id"],
+                    participant_name=row["participant_name"],
+                    participant_email=row["participant_email"],
+                    category=new_type,
+                    issue_date=row["issue_date"],
+                    event_id=row["event_id"],
+                )
+                new_sig = sign_payload_hash_with_key(new_hash, priv_key)
+                db.execute(
+                    """
+                    UPDATE certificates
+                    SET category = ?,
+                        payload_hash = ?,
+                        digital_signature = ?,
+                        key_id = ?,
+                        updated_at = CURRENT_TIMESTAMP
+                    WHERE id = ?
+                    """,
+                    (new_type, new_hash, new_sig, active_key["key_id"], row["id"]),
+                )
+                if regenerate_pdfs:
+                    pdf_file = Path(app.config["CERTIFICATES_DIR"]) / f"{row['certificate_id']}.pdf"
+                    verify_url = f"{app.config['APP_BASE_URL'].rstrip('/')}/verify/{row['certificate_id']}"
+                    cert_dict = dict(row)
+                    cert_dict.update({"category": new_type, "payload_hash": new_hash})
+                    generate_certificate_pdf(
+                        cert_data=cert_dict,
+                        event_name=row["event_name"],
+                        verification_url=verify_url,
+                        output_path=str(pdf_file),
+                        template_config=active_template,
+                        prepared_template=prepared_tpl,
+                    )
+                updated_count += 1
+
+            summary = ", ".join(
+                f"{r['start_serial']}-{r['end_serial']}:{r['certificate_type']}" for r in ranges
+            )
+            _record_audit_log(
+                db,
+                g.admin["id"],
+                "BULK_RANGE_ASSIGNED",
+                "certificate",
+                f"{updated_count}_records",
+                f"Applied serial range assignment ({summary}) to {updated_count} participant(s)",
+                request.remote_addr,
+            )
+            db.commit()
+        except Exception as exc:
+            db.rollback()
+            return jsonify({"error": f"Range assignment failed: {exc}"}), 500
+
+        return jsonify({"updated_count": updated_count, "ranges": ranges}), 200
+
+    @app.route("/admin/api/generate/by-serial", methods=["POST"])
+    @admin_required
+    @role_required("student_admin", "admin", "super_admin")
+    def admin_generate_by_serial():
+        """Generate or refresh PDFs for selected serial numbers or a serial range without creating duplicates."""
+        if not _validate_csrf():
+            return jsonify({"error": "Invalid or expired security token."}), 400
+
+        payload = request.get_json(silent=True) or {}
+        serial_numbers = payload.get("serial_numbers")
+        start_serial = payload.get("start_serial")
+        end_serial = payload.get("end_serial")
+
+        db = get_db()
+        if isinstance(serial_numbers, list) and len(serial_numbers) > 0:
+            try:
+                sns = sorted({int(s) for s in serial_numbers})
+            except (TypeError, ValueError):
+                return jsonify({"error": "Serial numbers must be valid integers."}), 400
+            placeholders = ",".join("?" for _ in sns)
+            rows = db.execute(
+                f"""
+                SELECT c.*, COALESCE(e.event_name, 'JANUS 2027') AS event_name,
+                       COALESCE(e.event_date, c.issue_date) AS event_date
+                FROM certificates c
+                LEFT JOIN events e ON c.event_id = e.id
+                WHERE c.serial_number IN ({placeholders})
+                ORDER BY c.serial_number ASC
+                """,
+                tuple(sns),
+            ).fetchall()
+        elif start_serial is not None and end_serial is not None:
+            try:
+                s_num = int(start_serial)
+                e_num = int(end_serial)
+            except (TypeError, ValueError):
+                return jsonify({"error": "Start and end serial numbers must be integers."}), 400
+            if s_num < 1 or e_num < s_num:
+                return jsonify({"error": "Invalid serial number range."}), 400
+            rows = db.execute(
+                """
+                SELECT c.*, COALESCE(e.event_name, 'JANUS 2027') AS event_name,
+                       COALESCE(e.event_date, c.issue_date) AS event_date
+                FROM certificates c
+                LEFT JOIN events e ON c.event_id = e.id
+                WHERE c.serial_number BETWEEN ? AND ?
+                ORDER BY c.serial_number ASC
+                """,
+                (s_num, e_num),
+            ).fetchall()
+        else:
+            return jsonify({"error": "Provide serial_numbers or start_serial/end_serial."}), 400
+
+        if not rows:
+            return jsonify({"error": "No matching participants found for the selected serial numbers."}), 404
+
+        active_template = _get_active_template(db)
+        prepared_tpl = PreparedTemplate(active_template) if active_template else None
+        generated_list = []
+
+        for row in rows:
+            pdf_file = Path(app.config["CERTIFICATES_DIR"]) / f"{row['certificate_id']}.pdf"
+            verify_url = f"{app.config['APP_BASE_URL'].rstrip('/')}/verify/{row['certificate_id']}"
+            generate_certificate_pdf(
+                cert_data=dict(row),
+                event_name=row["event_name"],
+                verification_url=verify_url,
+                output_path=str(pdf_file),
+                template_config=active_template,
+                prepared_template=prepared_tpl,
+            )
+            db.execute(
+                "UPDATE certificates SET pdf_path = ?, updated_at = CURRENT_TIMESTAMP WHERE id = ?",
+                (str(pdf_file), row["id"]),
+            )
+            generated_list.append(
+                {
+                    "serial_number": row["serial_number"],
+                    "certificate_id": row["certificate_id"],
+                    "participant_name": row["participant_name"],
+                    "category": row["category"],
+                    "download_url": url_for("admin_download_certificate", certificate_id=row["certificate_id"]),
+                }
+            )
+
+        _record_audit_log(
+            db,
+            g.admin["id"],
+            "SERIAL_CERTIFICATES_GENERATED",
+            "certificate",
+            f"{len(generated_list)}_records",
+            f"Generated PDFs for {len(generated_list)} selected serial number(s)",
+            request.remote_addr,
+        )
+        db.commit()
+        return jsonify({"generated_count": len(generated_list), "certificates": generated_list}), 200
+
     @app.route("/admin/api/stats", methods=["GET"])
     @admin_required
     def admin_stats_api():
@@ -1630,7 +1941,7 @@ def create_app(config_class=Config) -> Flask:
         category = (request.args.get("category") or "all").strip()
 
         sql = """
-            SELECT certificate_id, participant_name, participant_email, team_name, project_title,
+            SELECT serial_number, certificate_id, participant_name, participant_email, team_name, project_title,
                    category, issue_date, status, reissued_from, revocation_reason,
                    COALESCE(download_count, 0) AS download_count, last_downloaded_at
             FROM certificates
@@ -1640,15 +1951,28 @@ def create_app(config_class=Config) -> Flask:
 
         if query:
             like_q = f"%{query}%"
-            sql += """
-                AND (
-                    UPPER(certificate_id) LIKE UPPER(?)
-                    OR LOWER(participant_name) LIKE LOWER(?)
-                    OR LOWER(participant_email) LIKE LOWER(?)
-                    OR LOWER(COALESCE(team_name, '')) LIKE LOWER(?)
-                )
-            """
-            params.extend([like_q, like_q, like_q, like_q])
+            cleaned_sn = query.lstrip("#").strip()
+            if cleaned_sn.isdigit():
+                sql += """
+                    AND (
+                        serial_number = ?
+                        OR UPPER(certificate_id) LIKE UPPER(?)
+                        OR LOWER(participant_name) LIKE LOWER(?)
+                        OR LOWER(participant_email) LIKE LOWER(?)
+                        OR LOWER(COALESCE(team_name, '')) LIKE LOWER(?)
+                    )
+                """
+                params.extend([int(cleaned_sn), like_q, like_q, like_q, like_q])
+            else:
+                sql += """
+                    AND (
+                        UPPER(certificate_id) LIKE UPPER(?)
+                        OR LOWER(participant_name) LIKE LOWER(?)
+                        OR LOWER(participant_email) LIKE LOWER(?)
+                        OR LOWER(COALESCE(team_name, '')) LIKE LOWER(?)
+                    )
+                """
+                params.extend([like_q, like_q, like_q, like_q])
 
         if status in ("valid", "revoked"):
             sql += " AND status = ?"
@@ -1658,7 +1982,7 @@ def create_app(config_class=Config) -> Flask:
             sql += " AND LOWER(category) = LOWER(?)"
             params.append(category)
 
-        sql += " ORDER BY id DESC LIMIT 500"
+        sql += " ORDER BY COALESCE(serial_number, id) ASC, id ASC LIMIT 500"
 
         db = get_db()
         rows = db.execute(sql, tuple(params)).fetchall()
@@ -1676,7 +2000,7 @@ def create_app(config_class=Config) -> Flask:
         db = get_db()
         row = db.execute(
             """
-            SELECT c.certificate_id, c.participant_name, c.participant_email, c.team_name,
+            SELECT c.serial_number, c.certificate_id, c.participant_name, c.participant_email, c.team_name,
                    c.project_title, c.category, c.issue_date, c.status, c.revocation_reason,
                    c.revoked_at, c.reissued_from, COALESCE(c.download_count, 0) AS download_count,
                    c.last_downloaded_at, c.created_at, c.updated_at,
@@ -2651,16 +2975,18 @@ def create_app(config_class=Config) -> Flask:
                 )
                 created_pdfs.append(pdf_path)
 
+                serial_num = _next_serial_number(db)
                 db.execute(
                     """
                     INSERT INTO certificates (
-                        certificate_id, event_id, participant_name, participant_email,
+                        serial_number, certificate_id, event_id, participant_name, participant_email,
                         category, issue_date, payload_hash, digital_signature, key_id,
                         pdf_path, qr_data, status, issued_by
                     )
-                    VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, 'valid', ?)
+                    VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, 'valid', ?)
                     """,
                     (
+                        serial_num,
                         cert_id,
                         event_id,
                         rec["participant_name"],
@@ -2950,16 +3276,18 @@ def create_app(config_class=Config) -> Flask:
                     template_config=active_template,
                     prepared_template=prepared_tpl,
                 )
+                serial_num = _next_serial_number(db)
                 db.execute(
                     """
                     INSERT INTO certificates (
-                        certificate_id, event_id, participant_name, participant_email,
+                        serial_number, certificate_id, event_id, participant_name, participant_email,
                         category, issue_date, payload_hash, digital_signature, key_id,
                         pdf_path, qr_data, status, issued_by
                     )
-                    VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, 'valid', ?)
+                    VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, 'valid', ?)
                     """,
                     (
+                        serial_num,
                         cert_id,
                         event_id,
                         rec["participant_name"],

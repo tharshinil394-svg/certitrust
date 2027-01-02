@@ -2,6 +2,7 @@ document.addEventListener("DOMContentLoaded", () => {
   const searchForm = document.getElementById("cert-search-form");
   const searchInput = document.getElementById("search-cert-query");
   const statusFilter = document.getElementById("filter-status");
+  const categoryFilter = document.getElementById("filter-cert-category");
   const resetBtn = document.getElementById("reset-search-btn");
   const tbody = document.getElementById("certificates-tbody");
   const noticeEl = document.getElementById("cert-notice");
@@ -65,16 +66,17 @@ document.addEventListener("DOMContentLoaded", () => {
   function renderRows(records) {
     tbody.innerHTML = "";
     if (!records || records.length === 0) {
-      tbody.innerHTML = `<tr><td colspan="8" class="empty-cell">No matching certificate records found.</td></tr>`;
+      tbody.innerHTML = `<tr><td colspan="9" class="empty-cell">No matching certificate records found.</td></tr>`;
       updateBulkBar();
       return;
     }
 
-    records.forEach((cert) => {
+    records.forEach((cert, idx) => {
       const tr = document.createElement("tr");
       const nextAction = cert.status === "valid" ? "Revoke" : "Restore";
       tr.innerHTML = `
         <td><input type="checkbox" class="cert-select-cb" /></td>
+        <td class="mono"></td>
         <td class="mono"></td>
         <td></td>
         <td></td>
@@ -98,11 +100,12 @@ document.addEventListener("DOMContentLoaded", () => {
       cb.setAttribute("aria-label", `Select ${cert.certificate_id}`);
 
       const cells = tr.querySelectorAll("td");
-      cells[1].textContent = cert.certificate_id;
-      cells[2].textContent = cert.participant_name;
-      cells[3].textContent = cert.participant_email;
-      cells[4].textContent = cert.category;
-      cells[5].textContent = cert.issue_date;
+      cells[1].textContent = `#${cert.serial_number ?? idx + 1}`;
+      cells[2].textContent = cert.certificate_id;
+      cells[3].textContent = cert.participant_name;
+      cells[4].textContent = cert.participant_email;
+      cells[5].textContent = cert.category;
+      cells[6].textContent = cert.issue_date;
 
       tr.querySelector(".view-cert-btn").dataset.certId = cert.certificate_id;
 
@@ -132,9 +135,11 @@ document.addEventListener("DOMContentLoaded", () => {
   async function loadCertificates() {
     const q = searchInput ? searchInput.value.trim() : "";
     const status = statusFilter ? statusFilter.value : "all";
+    const category = categoryFilter ? categoryFilter.value : "all";
     const params = new URLSearchParams();
     if (q) params.set("q", q);
     if (status && status !== "all") params.set("status", status);
+    if (category && category !== "all") params.set("category", category);
 
     const resp = await fetch(`/admin/api/certificates?${params.toString()}`);
     if (!resp.ok) return;
@@ -151,6 +156,7 @@ document.addEventListener("DOMContentLoaded", () => {
     }
     const c = data.certificate;
     const items = [
+      ["Serial Number", c.serial_number != null ? `#${c.serial_number}` : "—"],
       ["Certificate ID", c.certificate_id],
       ["Status", (c.status || "").toUpperCase()],
       ["Participant Name", c.participant_name],
@@ -324,10 +330,15 @@ document.addEventListener("DOMContentLoaded", () => {
     statusFilter.addEventListener("change", loadCertificates);
   }
 
+  if (categoryFilter) {
+    categoryFilter.addEventListener("change", loadCertificates);
+  }
+
   if (resetBtn) {
     resetBtn.addEventListener("click", () => {
       if (searchInput) searchInput.value = "";
       if (statusFilter) statusFilter.value = "all";
+      if (categoryFilter) categoryFilter.value = "all";
       loadCertificates();
     });
   }

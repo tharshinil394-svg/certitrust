@@ -18,13 +18,21 @@
       <input
         type="text"
         id="search-cert-query"
-        placeholder="Search by Name, Certificate ID, or Email"
+        placeholder="Search by S.No., Name, Certificate ID, or Email"
         aria-label="Search certificates"
       />
       <select id="filter-status" aria-label="Filter by status">
         <option value="all">All Statuses</option>
         <option value="valid">Valid</option>
         <option value="revoked">Revoked</option>
+      </select>
+      <select id="filter-cert-category" aria-label="Filter by certificate type">
+        <option value="all">All Types</option>
+        <option value="Winner">Winner</option>
+        <option value="Runner-up">Runner-up</option>
+        <option value="Participation">Participation</option>
+        <option value="Volunteer">Volunteer</option>
+        <option value="Participant">Participant</option>
       </select>
       <button type="submit" class="btn btn-primary btn-sm" id="search-btn">Search</button>
       <button type="button" class="btn btn-outline btn-sm" id="reset-search-btn">Reset</button>
@@ -44,6 +52,7 @@
       <thead>
         <tr>
           <th style="width:36px;"><input type="checkbox" id="select-all-certs" aria-label="Select all certificates" /></th>
+          <th>S.No.</th>
           <th>Certificate ID</th>
           <th>Participant Name</th>
           <th>Email</th>
@@ -58,6 +67,7 @@
           {% for cert in certificates %}
           <tr>
             <td><input type="checkbox" class="cert-select-cb" value="{{ cert.certificate_id }}" data-name="{{ cert.participant_name }}" aria-label="Select {{ cert.certificate_id }}" /></td>
+            <td class="mono">#{{ cert.serial_number or loop.index }}</td>
             <td class="mono">{{ cert.certificate_id }}</td>
             <td>{{ cert.participant_name }}</td>
             <td>{{ cert.participant_email }}</td>
@@ -124,7 +134,7 @@
           {% endfor %}
         {% else %}
           <tr>
-            <td colspan="8" class="empty-cell">No certificate records found.</td>
+            <td colspan="9" class="empty-cell">No certificate records found.</td>
           </tr>
         {% endif %}
       </tbody>
