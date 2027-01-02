@@ -1,7 +1,9 @@
 import base64
+import csv
 from datetime import date, datetime, timezone
 from functools import wraps
 import hmac
+import io
 from io import BytesIO
 import json
 import os
@@ -825,6 +827,9 @@ def create_app(config_class=Config) -> Flask:
             FROM certificates
             """
         ).fetchone()
+        deleted_row = db.execute(
+            "SELECT COUNT(*) AS cnt FROM audit_logs WHERE action = 'CERTIFICATE_DELETED'"
+        ).fetchone()
 
         generated = int(row["certificates_generated"])
         pending = max(0, target - generated)
@@ -838,6 +843,7 @@ def create_app(config_class=Config) -> Flask:
             "certificates_remaining": pending,
             "valid_certificates": int(row["valid_certificates"]),
             "revoked_certificates": int(row["revoked_certificates"]),
+            "deleted_certificates": int(deleted_row["cnt"]) if deleted_row else 0,
             "certificates_downloaded": int(row["certificates_downloaded"]),
             "generation_percentage": pct,
         }
@@ -970,10 +976,11 @@ def create_app(config_class=Config) -> Flask:
         event = _get_active_event(db)
         certs = db.execute(
             """
-            SELECT certificate_id, participant_name, participant_email, team_name, category, issue_date, status
+            SELECT certificate_id, participant_name, participant_email, team_name, project_title,
+                   category, issue_date, status, reissued_from, COALESCE(download_count, 0) AS download_count
             FROM certificates
             ORDER BY id DESC
-            LIMIT 200
+            LIMIT 500
             """
         ).fetchall()
         return render_template(
@@ -993,10 +1000,11 @@ def create_app(config_class=Config) -> Flask:
         event = _get_active_event(db)
         participants = db.execute(
             """
-            SELECT certificate_id, participant_name, participant_email, team_name, category, issue_date, status
+            SELECT certificate_id, participant_name, participant_email, team_name, project_title,
+                   category, issue_date, status, reissued_from
             FROM certificates
             ORDER BY id DESC
-            LIMIT 200
+            LIMIT 500
             """
         ).fetchall()
         return render_template(
@@ -1111,14 +1119,137 @@ def create_app(config_class=Config) -> Flask:
         db.commit()
         return jsonify({"certificate_id": cert_id, "participant_name": name, "status": "valid"}), 201
 
+    def _remove_certificate_pdf(cert_row) -> None:
+        """Delete any cached PDF file associated with a certificate record."""
+        candidates = {
+            Path(app.config["CERTIFICATES_DIR"]) / f"{cert_row['certificate_id']}.pdf",
+        }
+        if cert_row["pdf_path"]:
+            candidates.add(Path(cert_row["pdf_path"]))
+        for p in candidates:
+            try:
+                if p.exists() and p.is_file():
+                    p.unlink()
+            except OSError:
+                pass
+
+    def _reissue_certificate_record(
+        db,
+        old_row,
+        admin_id: int,
+        ip_addr: str | None,
+        overrides: dict | None = None,
+        prepared_tpl=None,
+        active_key: dict | None = None,
+        active_template: dict | None = None,
+    ) -> str:
+        """Revoke an existing certificate and issue a new signed certificate with updated fields."""
+        overrides = overrides or {}
+        new_name = (overrides.get("participant_name") or old_row["participant_name"]).strip()
+        new_email = (overrides.get("participant_email") or old_row["participant_email"]).strip().lower()
+        new_team = overrides["team_name"] if "team_name" in overrides else old_row["team_name"]
+        new_project = overrides["project_title"] if "project_title" in overrides else old_row["project_title"]
+        new_category = (overrides.get("category") or old_row["category"] or "Participation").strip()
+
+        new_cert_id = _generate_unpredictable_cert_id(db)
+        issue_date = date.today().isoformat()
+        active_key = active_key or _get_active_signing_key(app, db)
+        active_template = active_template if active_template is not None else _get_active_template(db)
+
+        payload_hash = compute_payload_hash(
+            certificate_id=new_cert_id,
+            participant_name=new_name,
+            participant_email=new_email,
+            category=new_category,
+            issue_date=issue_date,
+            event_id=old_row["event_id"],
+        )
+        signature = sign_payload_hash(payload_hash, active_key["private_key_path"])
+        verify_url = f"{app.config['APP_BASE_URL'].rstrip('/')}/verify/{new_cert_id}"
+        pdf_path = Path(app.config["CERTIFICATES_DIR"]) / f"{new_cert_id}.pdf"
+
+        cert_dict = {
+            "certificate_id": new_cert_id,
+            "participant_name": new_name,
+            "participant_email": new_email,
+            "category": new_category,
+            "issue_date": issue_date,
+            "event_date": old_row["event_date"],
+            "payload_hash": payload_hash,
+        }
+        generate_certificate_pdf(
+            cert_data=cert_dict,
+            event_name=old_row["event_name"],
+            verification_url=verify_url,
+            output_path=str(pdf_path),
+            template_config=active_template,
+            prepared_template=prepared_tpl,
+        )
+
+        db.execute(
+            """
+            UPDATE certificates
+            SET status = 'revoked',
+                revocation_reason = ?,
+                revoked_at = CURRENT_TIMESTAMP,
+                revoked_by = ?,
+                updated_at = CURRENT_TIMESTAMP
+            WHERE id = ?
+            """,
+            (f"Reissued as {new_cert_id}", admin_id, old_row["id"]),
+        )
+        _remove_certificate_pdf(old_row)
+
+        db.execute(
+            """
+            INSERT INTO certificates (
+                certificate_id, event_id, participant_name, participant_email,
+                team_name, project_title, category, issue_date,
+                payload_hash, digital_signature, key_id, pdf_path, qr_data,
+                status, issued_by, reissued_from
+            )
+            VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, 'valid', ?, ?)
+            """,
+            (
+                new_cert_id,
+                old_row["event_id"],
+                new_name,
+                new_email,
+                new_team,
+                new_project,
+                new_category,
+                issue_date,
+                payload_hash,
+                signature,
+                active_key["key_id"],
+                str(pdf_path),
+                verify_url,
+                admin_id,
+                old_row["certificate_id"],
+            ),
+        )
+        _record_audit_log(
+            db,
+            admin_id,
+            "CERTIFICATE_REISSUED",
+            "certificate",
+            new_cert_id,
+            f"Reissued from {old_row['certificate_id']} for {new_name} ({new_email}) using key {active_key['key_id']}",
+            ip_addr,
+        )
+        return new_cert_id
+
     @app.route("/admin/api/participants/<certificate_id>", methods=["POST"])
     @admin_required
     def admin_update_participant(certificate_id: str):
-        """Update participant details and re-sign certificate integrity metadata."""
+        """Update participant details (metadata update or controlled certificate reissue)."""
         data = request.get_json(silent=True) or {}
         name = (data.get("participant_name") or "").strip()
         email = (data.get("participant_email") or "").strip().lower()
         team = (data.get("team_name") or "").strip() or None
+        project_title = (data.get("project_title") or "").strip() or None
+        category = (data.get("certificate_type") or data.get("category") or "").strip()
+        reissue_cert = bool(data.get("reissue_certificate", False))
 
         if len(name) < 2 or "@" not in email or "." not in email:
             return jsonify({"error": "Valid participant name and email are required."}), 400
@@ -1137,12 +1268,52 @@ def create_app(config_class=Config) -> Flask:
         if not row:
             return jsonify({"error": "Certificate record not found."}), 404
 
+        new_category = category or row["category"] or "Participation"
+        if project_title is None and "project_title" not in data:
+            project_title = row["project_title"]
+
+        conflict = db.execute(
+            """
+            SELECT certificate_id FROM certificates
+            WHERE LOWER(participant_email) = ?
+              AND status = 'valid'
+              AND id != ?
+            """,
+            (email, row["id"]),
+        ).fetchone()
+        if conflict:
+            return jsonify({"error": f"Email {email} is already assigned to valid certificate {conflict['certificate_id']}."}), 400
+
+        if reissue_cert:
+            new_cert_id = _reissue_certificate_record(
+                db,
+                row,
+                g.admin["id"],
+                request.remote_addr,
+                overrides={
+                    "participant_name": name,
+                    "participant_email": email,
+                    "team_name": team,
+                    "project_title": project_title,
+                    "category": new_category,
+                },
+            )
+            db.commit()
+            return jsonify(
+                {
+                    "certificate_id": new_cert_id,
+                    "old_certificate_id": row["certificate_id"],
+                    "reissued": True,
+                    "updated": True,
+                }
+            ), 200
+
         active_key = _get_active_signing_key(app, db)
         new_hash = compute_payload_hash(
             certificate_id=row["certificate_id"],
             participant_name=name,
             participant_email=email,
-            category=row["category"],
+            category=new_category,
             issue_date=row["issue_date"],
             event_id=row["event_id"],
         )
@@ -1154,13 +1325,15 @@ def create_app(config_class=Config) -> Flask:
             SET participant_name = ?,
                 participant_email = ?,
                 team_name = ?,
+                project_title = ?,
+                category = ?,
                 payload_hash = ?,
                 digital_signature = ?,
                 key_id = ?,
                 updated_at = CURRENT_TIMESTAMP
             WHERE id = ?
             """,
-            (name, email, team, new_hash, new_sig, active_key["key_id"], row["id"]),
+            (name, email, team, project_title, new_category, new_hash, new_sig, active_key["key_id"], row["id"]),
         )
         _record_audit_log(
             db,
@@ -1168,7 +1341,7 @@ def create_app(config_class=Config) -> Flask:
             "PARTICIPANT_UPDATED",
             "certificate",
             row["certificate_id"],
-            f"Updated participant {name}",
+            f"Updated participant {name} ({email}, {new_category})",
             request.remote_addr,
         )
         db.commit()
@@ -1182,6 +1355,8 @@ def create_app(config_class=Config) -> Flask:
                     "participant_name": name,
                     "participant_email": email,
                     "team_name": team,
+                    "project_title": project_title,
+                    "category": new_category,
                     "payload_hash": new_hash,
                 }
             )
@@ -1190,9 +1365,248 @@ def create_app(config_class=Config) -> Flask:
                 event_name=row["event_name"],
                 verification_url=verify_url,
                 output_path=str(pdf_file),
+                template_config=_get_active_template(db),
             )
 
-        return jsonify({"certificate_id": row["certificate_id"], "updated": True}), 200
+        return jsonify({"certificate_id": row["certificate_id"], "reissued": False, "updated": True}), 200
+
+    @app.route("/admin/api/participants/bulk-import-preview", methods=["POST"])
+    @admin_required
+    @role_required("student_admin", "admin", "super_admin")
+    def admin_bulk_import_preview():
+        """Parse an uploaded CSV/Excel file and return a preview diff against existing records."""
+        if not _validate_csrf():
+            return jsonify({"error": "Invalid or expired security token."}), 400
+
+        file = request.files.get("file")
+        if not file or not file.filename:
+            return jsonify({"error": "Please choose an Excel (.xlsx) or CSV (.csv) file."}), 400
+
+        ext = Path(file.filename).suffix.lower()
+        if ext not in (".csv", ".xlsx"):
+            return jsonify({"error": "Only .csv and .xlsx files are supported."}), 400
+
+        raw_bytes = file.read()
+        rows: list[list[str]] = []
+        try:
+            if ext == ".csv":
+                text = raw_bytes.decode("utf-8-sig")
+                rows = list(csv.reader(io.StringIO(text)))
+            else:
+                import openpyxl
+                wb = openpyxl.load_workbook(io.BytesIO(raw_bytes), read_only=True, data_only=True)
+                ws = wb.active
+                for row in ws.iter_rows(values_only=True):
+                    rows.append(["" if v is None else str(v) for v in row])
+        except Exception:
+            return jsonify({"error": "Unable to read the uploaded file. Check formatting."}), 400
+
+        if len(rows) < 2:
+            return jsonify({"error": "Uploaded file contains no data rows."}), 400
+
+        headers = [h.strip().lower() for h in rows[0]]
+
+        def _col(*names):
+            for n in names:
+                if n in headers:
+                    return headers.index(n)
+            return -1
+
+        idx_cert = _col("certificate id", "certificate_id", "id")
+        idx_email = _col("email address", "email", "participant_email", "registered email")
+        idx_name = _col("participant name", "name", "participant_name", "full name")
+        idx_type = _col("certificate type", "category", "certificate_type", "type")
+        idx_team = _col("team", "team name", "team_name")
+        idx_project = _col("project", "project title", "project_title")
+
+        if idx_cert < 0 and idx_email < 0:
+            return jsonify({"error": "File must include a 'Certificate ID' or 'Email Address' column to match records."}), 400
+
+        db = get_db()
+        matched_updates = []
+        unmatched = []
+
+        for row_num, r in enumerate(rows[1:], start=2):
+            if not any((c or "").strip() for c in r):
+                continue
+
+            def _val(idx):
+                return (r[idx] if 0 <= idx < len(r) else "").strip()
+
+            cert_id = _val(idx_cert)
+            email_val = _val(idx_email).lower()
+            existing = None
+            if cert_id:
+                existing = db.execute(
+                    "SELECT certificate_id, participant_name, participant_email, team_name, project_title, category FROM certificates WHERE UPPER(certificate_id) = UPPER(?)",
+                    (cert_id,),
+                ).fetchone()
+            elif email_val:
+                existing = db.execute(
+                    "SELECT certificate_id, participant_name, participant_email, team_name, project_title, category FROM certificates WHERE LOWER(participant_email) = ? ORDER BY id DESC LIMIT 1",
+                    (email_val,),
+                ).fetchone()
+
+            if not existing:
+                unmatched.append({"row": row_num, "certificate_id": cert_id, "email": email_val})
+                continue
+
+            new_name = _val(idx_name) or existing["participant_name"]
+            new_email = email_val or existing["participant_email"]
+            new_type = _val(idx_type) or existing["category"]
+            new_team = _val(idx_team) if idx_team >= 0 else (existing["team_name"] or "")
+            new_project = _val(idx_project) if idx_project >= 0 else (existing["project_title"] or "")
+
+            if len(new_name) < 2 or "@" not in new_email or "." not in new_email:
+                unmatched.append({"row": row_num, "certificate_id": existing["certificate_id"], "email": new_email, "reason": "Invalid name or email"})
+                continue
+
+            matched_updates.append(
+                {
+                    "certificate_id": existing["certificate_id"],
+                    "old_name": existing["participant_name"],
+                    "new_name": new_name,
+                    "old_email": existing["participant_email"],
+                    "new_email": new_email,
+                    "old_type": existing["category"],
+                    "new_type": new_type,
+                    "team_name": new_team,
+                    "project_title": new_project,
+                }
+            )
+
+        return jsonify(
+            {
+                "matched_count": len(matched_updates),
+                "unmatched_count": len(unmatched),
+                "updates": matched_updates,
+                "unmatched": unmatched[:25],
+            }
+        ), 200
+
+    @app.route("/admin/api/participants/bulk-update", methods=["POST"])
+    @admin_required
+    @role_required("student_admin", "admin", "super_admin")
+    def admin_bulk_update_participants():
+        """Bulk update participant records in a single transaction, with optional controlled reissue."""
+        if not _validate_csrf():
+            return jsonify({"error": "Invalid or expired security token."}), 400
+
+        payload = request.get_json(silent=True) or {}
+        updates = payload.get("updates")
+        reissue_cert = bool(payload.get("reissue_certificate", False))
+
+        if not isinstance(updates, list) or len(updates) == 0:
+            return jsonify({"error": "No participant updates provided."}), 400
+
+        db = get_db()
+        active_key = _get_active_signing_key(app, db)
+        active_template = _get_active_template(db)
+        prepared_tpl = PreparedTemplate(active_template) if (reissue_cert and active_template) else None
+
+        updated_ids: list[str] = []
+        reissued_pairs: list[dict] = []
+
+        try:
+            db.execute("BEGIN")
+            for item in updates:
+                cid = str(item.get("certificate_id") or "").strip()
+                row = db.execute(
+                    """
+                    SELECT c.*, COALESCE(e.event_name, 'JANUS 2027') AS event_name,
+                           COALESCE(e.event_date, c.issue_date) AS event_date
+                    FROM certificates c
+                    LEFT JOIN events e ON c.event_id = e.id
+                    WHERE c.certificate_id = ?
+                    """,
+                    (cid,),
+                ).fetchone()
+                if not row:
+                    raise ValueError(f"Certificate {cid} not found.")
+
+                new_name = (item.get("participant_name") if item.get("participant_name") is not None else row["participant_name"]).strip()
+                new_email = (item.get("participant_email") if item.get("participant_email") is not None else row["participant_email"]).strip().lower()
+                new_type = (item.get("certificate_type") if item.get("certificate_type") is not None else row["category"]).strip() or "Participation"
+                new_team = (item.get("team_name") if "team_name" in item else row["team_name"])
+                new_team = new_team.strip() or None if isinstance(new_team, str) else new_team
+                new_project = (item.get("project_title") if "project_title" in item else row["project_title"])
+                new_project = new_project.strip() or None if isinstance(new_project, str) else new_project
+
+                if len(new_name) < 2 or "@" not in new_email or "." not in new_email:
+                    raise ValueError(f"Invalid name or email for {cid}.")
+
+                if reissue_cert:
+                    new_id = _reissue_certificate_record(
+                        db,
+                        row,
+                        g.admin["id"],
+                        request.remote_addr,
+                        overrides={
+                            "participant_name": new_name,
+                            "participant_email": new_email,
+                            "team_name": new_team,
+                            "project_title": new_project,
+                            "category": new_type,
+                        },
+                        prepared_tpl=prepared_tpl,
+                        active_key=active_key,
+                        active_template=active_template,
+                    )
+                    reissued_pairs.append({"old_certificate_id": cid, "new_certificate_id": new_id})
+                    updated_ids.append(new_id)
+                else:
+                    new_hash = compute_payload_hash(
+                        certificate_id=row["certificate_id"],
+                        participant_name=new_name,
+                        participant_email=new_email,
+                        category=new_type,
+                        issue_date=row["issue_date"],
+                        event_id=row["event_id"],
+                    )
+                    new_sig = sign_payload_hash_with_key(new_hash, load_private_key(active_key["private_key_path"]))
+                    db.execute(
+                        """
+                        UPDATE certificates
+                        SET participant_name = ?,
+                            participant_email = ?,
+                            team_name = ?,
+                            project_title = ?,
+                            category = ?,
+                            payload_hash = ?,
+                            digital_signature = ?,
+                            key_id = ?,
+                            updated_at = CURRENT_TIMESTAMP
+                        WHERE id = ?
+                        """,
+                        (new_name, new_email, new_team, new_project, new_type, new_hash, new_sig, active_key["key_id"], row["id"]),
+                    )
+                    updated_ids.append(cid)
+
+            _record_audit_log(
+                db,
+                g.admin["id"],
+                "PARTICIPANT_BULK_UPDATED",
+                "certificate",
+                ",".join(updated_ids[:10]),
+                f"Bulk updated {len(updated_ids)} record(s) (reissue={reissue_cert})",
+                request.remote_addr,
+            )
+            db.commit()
+        except ValueError as exc:
+            db.rollback()
+            return jsonify({"error": str(exc)}), 400
+        except Exception as exc:
+            db.rollback()
+            return jsonify({"error": f"Bulk update failed: {exc}"}), 500
+
+        return jsonify(
+            {
+                "updated_count": len(updated_ids),
+                "reissued": reissue_cert,
+                "reissued_pairs": reissued_pairs,
+                "certificate_ids": updated_ids,
+            }
+        ), 200
 
     @app.route("/admin/api/stats", methods=["GET"])
     @admin_required
@@ -1210,12 +1624,15 @@ def create_app(config_class=Config) -> Flask:
     @app.route("/admin/api/certificates", methods=["GET"])
     @admin_required
     def admin_list_certificates():
-        """Search and filter certificate records by participant name, Certificate ID, or email."""
+        """Search and filter certificate records by participant name, Certificate ID, email, or team."""
         query = (request.args.get("q") or "").strip()
         status = (request.args.get("status") or "all").strip().lower()
+        category = (request.args.get("category") or "all").strip()
 
         sql = """
-            SELECT certificate_id, participant_name, participant_email, team_name, category, issue_date, status
+            SELECT certificate_id, participant_name, participant_email, team_name, project_title,
+                   category, issue_date, status, reissued_from, revocation_reason,
+                   COALESCE(download_count, 0) AS download_count, last_downloaded_at
             FROM certificates
             WHERE 1=1
         """
@@ -1228,19 +1645,141 @@ def create_app(config_class=Config) -> Flask:
                     UPPER(certificate_id) LIKE UPPER(?)
                     OR LOWER(participant_name) LIKE LOWER(?)
                     OR LOWER(participant_email) LIKE LOWER(?)
+                    OR LOWER(COALESCE(team_name, '')) LIKE LOWER(?)
                 )
             """
-            params.extend([like_q, like_q, like_q])
+            params.extend([like_q, like_q, like_q, like_q])
 
         if status in ("valid", "revoked"):
             sql += " AND status = ?"
             params.append(status)
 
-        sql += " ORDER BY id DESC LIMIT 100"
+        if category and category.lower() != "all":
+            sql += " AND LOWER(category) = LOWER(?)"
+            params.append(category)
+
+        sql += " ORDER BY id DESC LIMIT 500"
 
         db = get_db()
         rows = db.execute(sql, tuple(params)).fetchall()
-        return jsonify({"certificates": [dict(r) for r in rows]}), 200
+        certs = []
+        for r in rows:
+            item = dict(r)
+            item["last_downloaded_at"] = str(item.get("last_downloaded_at") or "")
+            certs.append(item)
+        return jsonify({"certificates": certs}), 200
+
+    @app.route("/admin/api/certificates/<certificate_id>", methods=["GET"])
+    @admin_required
+    def admin_get_certificate_detail(certificate_id: str):
+        """Return safe, non-secret certificate details for the admin details modal."""
+        db = get_db()
+        row = db.execute(
+            """
+            SELECT c.certificate_id, c.participant_name, c.participant_email, c.team_name,
+                   c.project_title, c.category, c.issue_date, c.status, c.revocation_reason,
+                   c.revoked_at, c.reissued_from, COALESCE(c.download_count, 0) AS download_count,
+                   c.last_downloaded_at, c.created_at, c.updated_at,
+                   COALESCE(e.event_name, 'JANUS 2027') AS event_name
+            FROM certificates c
+            LEFT JOIN events e ON c.event_id = e.id
+            WHERE c.certificate_id = ?
+            """,
+            (certificate_id,),
+        ).fetchone()
+        if not row:
+            return jsonify({"error": "Certificate not found."}), 404
+
+        detail = dict(row)
+        for ts_col in ("revoked_at", "last_downloaded_at", "created_at", "updated_at"):
+            detail[ts_col] = str(detail.get(ts_col) or "")
+        detail["verification_url"] = f"{app.config['APP_BASE_URL'].rstrip('/')}/verify/{row['certificate_id']}"
+        return jsonify({"certificate": detail}), 200
+
+    @app.route("/admin/api/certificates/<certificate_id>", methods=["DELETE"])
+    @app.route("/admin/api/certificates/<certificate_id>/delete", methods=["POST"])
+    @admin_required
+    @role_required("student_admin", "admin", "super_admin")
+    def admin_delete_certificate(certificate_id: str):
+        """Delete an individual certificate, remove its PDF file, and retain an audit record."""
+        if not _validate_csrf():
+            return jsonify({"error": "Invalid or expired security token."}), 400
+
+        data = request.get_json(silent=True) or {}
+        reason = (data.get("reason") or "Deleted by administrator").strip()
+
+        db = get_db()
+        cert = db.execute(
+            "SELECT id, certificate_id, participant_name, participant_email, pdf_path FROM certificates WHERE certificate_id = ?",
+            (certificate_id,),
+        ).fetchone()
+        if not cert:
+            return jsonify({"error": "Certificate not found."}), 404
+
+        _remove_certificate_pdf(cert)
+        db.execute("DELETE FROM certificates WHERE id = ?", (cert["id"],))
+        _record_audit_log(
+            db,
+            g.admin["id"],
+            "CERTIFICATE_DELETED",
+            "certificate",
+            cert["certificate_id"],
+            f"Deleted certificate for {cert['participant_name']} ({cert['participant_email']}): {reason}",
+            request.remote_addr,
+        )
+        db.commit()
+        return jsonify({"deleted": True, "certificate_id": cert["certificate_id"]}), 200
+
+    @app.route("/admin/api/certificates/bulk-delete", methods=["POST"])
+    @admin_required
+    @role_required("student_admin", "admin", "super_admin")
+    def admin_bulk_delete_certificates():
+        """Delete multiple certificates in a single transaction, remove PDFs, and retain audit records."""
+        if not _validate_csrf():
+            return jsonify({"error": "Invalid or expired security token."}), 400
+
+        data = request.get_json(silent=True) or {}
+        cert_ids = data.get("certificate_ids")
+        reason = (data.get("reason") or "Bulk deleted by administrator").strip()
+
+        if not isinstance(cert_ids, list) or len(cert_ids) == 0:
+            return jsonify({"error": "No certificates selected for deletion."}), 400
+
+        cleaned_ids = [str(cid).strip() for cid in cert_ids if str(cid).strip()]
+        if not cleaned_ids:
+            return jsonify({"error": "No valid certificate IDs provided."}), 400
+
+        db = get_db()
+        placeholders = ",".join("?" for _ in cleaned_ids)
+        rows = db.execute(
+            f"SELECT id, certificate_id, participant_name, participant_email, pdf_path FROM certificates WHERE certificate_id IN ({placeholders})",
+            tuple(cleaned_ids),
+        ).fetchall()
+        if not rows:
+            return jsonify({"error": "No matching certificates found."}), 404
+
+        deleted_ids: list[str] = []
+        try:
+            db.execute("BEGIN")
+            for row in rows:
+                _remove_certificate_pdf(row)
+                db.execute("DELETE FROM certificates WHERE id = ?", (row["id"],))
+                _record_audit_log(
+                    db,
+                    g.admin["id"],
+                    "CERTIFICATE_DELETED",
+                    "certificate",
+                    row["certificate_id"],
+                    f"Bulk deleted certificate for {row['participant_name']} ({row['participant_email']}): {reason}",
+                    request.remote_addr,
+                )
+                deleted_ids.append(row["certificate_id"])
+            db.commit()
+        except Exception as exc:
+            db.rollback()
+            return jsonify({"error": f"Bulk delete failed: {exc}"}), 500
+
+        return jsonify({"deleted_count": len(deleted_ids), "deleted_ids": deleted_ids}), 200
 
     @app.route("/admin/api/certificates/<certificate_id>/status", methods=["POST"])
     @admin_required
@@ -1318,87 +1857,7 @@ def create_app(config_class=Config) -> Flask:
         if not old:
             return jsonify({"error": "Certificate not found."}), 404
 
-        new_cert_id = _generate_unpredictable_cert_id(db)
-        issue_date = date.today().isoformat()
-        active_key = _get_active_signing_key(app, db)
-
-        payload_hash = compute_payload_hash(
-            certificate_id=new_cert_id,
-            participant_name=old["participant_name"],
-            participant_email=old["participant_email"],
-            category=old["category"],
-            issue_date=issue_date,
-            event_id=old["event_id"],
-        )
-        signature = sign_payload_hash(payload_hash, active_key["private_key_path"])
-        verify_url = f"{app.config['APP_BASE_URL'].rstrip('/')}/verify/{new_cert_id}"
-        pdf_path = Path(app.config["CERTIFICATES_DIR"]) / f"{new_cert_id}.pdf"
-
-        cert_dict = {
-            "certificate_id": new_cert_id,
-            "participant_name": old["participant_name"],
-            "participant_email": old["participant_email"],
-            "category": old["category"],
-            "issue_date": issue_date,
-            "event_date": old["event_date"],
-            "payload_hash": payload_hash,
-        }
-        generate_certificate_pdf(
-            cert_data=cert_dict,
-            event_name=old["event_name"],
-            verification_url=verify_url,
-            output_path=str(pdf_path),
-        )
-
-        db.execute(
-            """
-            UPDATE certificates
-            SET status = 'revoked',
-                revocation_reason = ?,
-                revoked_at = CURRENT_TIMESTAMP,
-                revoked_by = ?,
-                updated_at = CURRENT_TIMESTAMP
-            WHERE id = ?
-            """,
-            (f"Reissued as {new_cert_id}", g.admin["id"], old["id"]),
-        )
-        db.execute(
-            """
-            INSERT INTO certificates (
-                certificate_id, event_id, participant_name, participant_email,
-                team_name, project_title, category, issue_date,
-                payload_hash, digital_signature, key_id, pdf_path, qr_data,
-                status, issued_by, reissued_from
-            )
-            VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, 'valid', ?, ?)
-            """,
-            (
-                new_cert_id,
-                old["event_id"],
-                old["participant_name"],
-                old["participant_email"],
-                old["team_name"],
-                old["project_title"],
-                old["category"],
-                issue_date,
-                payload_hash,
-                signature,
-                active_key["key_id"],
-                str(pdf_path),
-                verify_url,
-                g.admin["id"],
-                old["certificate_id"],
-            ),
-        )
-        _record_audit_log(
-            db,
-            g.admin["id"],
-            "CERTIFICATE_REISSUED",
-            "certificate",
-            new_cert_id,
-            f"Reissued from {old['certificate_id']} using key {active_key['key_id']}",
-            request.remote_addr,
-        )
+        new_cert_id = _reissue_certificate_record(db, old, g.admin["id"], request.remote_addr)
         db.commit()
         return jsonify(
             {

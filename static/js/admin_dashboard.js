@@ -14,6 +14,8 @@ document.addEventListener("DOMContentLoaded", () => {
       document.getElementById("stat-revoked").textContent = s.revoked_certificates;
       document.getElementById("stat-pending").textContent = s.pending_certificates;
       document.getElementById("stat-downloaded").textContent = s.certificates_downloaded;
+      const deletedEl = document.getElementById("stat-deleted");
+      if (deletedEl) deletedEl.textContent = s.deleted_certificates ?? 0;
 
       const recentBody = document.getElementById("recent-certs-tbody");
       if (recentBody && Array.isArray(data.recent_certificates)) {

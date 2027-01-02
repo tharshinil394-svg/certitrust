@@ -214,3 +214,137 @@ def test_authenticated_dashboard_stats_recent_search_and_logout(admin_client):
     assert logout_resp.status_code == 302
     assert "/admin/login" in logout_resp.headers["Location"]
     assert admin_client.get("/admin/dashboard").status_code == 302
+
+
+def test_certificate_and_participant_management_crud_and_bulk(admin_client):
+    from io import BytesIO
+    from pathlib import Path
+    import re
+
+    login_html = admin_client.get("/admin/login").get_data(as_text=True)
+    csrf = re.search(r'name="csrf_token"\s+value="([^"]+)"', login_html).group(1)
+    admin_client.post(
+        "/admin/login",
+        data={"csrf_token": csrf, "identifier": "admin1", "password": "StrongPass!1"},
+    )
+    certs_html = admin_client.get("/admin/certificates").get_data(as_text=True)
+    api_csrf = re.search(r'window\.CERTITRUST_CSRF_TOKEN\s*=\s*"([^"]+)"', certs_html).group(1)
+
+    # 1. View certificate details (no private key / signature exposed)
+    detail_resp = admin_client.get("/admin/api/certificates/CT-2027-0001")
+    assert detail_resp.status_code == 200
+    detail = detail_resp.get_json()["certificate"]
+    assert detail["participant_name"] == "Aarav Sharma"
+    assert "digital_signature" not in detail
+    assert "payload_hash" not in detail
+
+    # 2. Edit participant name, email, and certificate type with controlled reissue
+    reissue_edit = admin_client.post(
+        "/admin/api/participants/CT-2027-0001",
+        headers={"X-CSRF-Token": api_csrf},
+        json={
+            "participant_name": "Aarav Updated",
+            "participant_email": "aarav.new@skct.edu.in",
+            "certificate_type": "Winner",
+            "team_name": "Team Quantum",
+            "project_title": "AI Certs",
+            "reissue_certificate": True,
+        },
+    )
+    assert reissue_edit.status_code == 200
+    re_data = reissue_edit.get_json()
+    assert re_data["reissued"] is True
+    new_cid = re_data["certificate_id"]
+    assert new_cid != "CT-2027-0001"
+
+    # Old certificate is REVOKED, new certificate is VALID and downloadable
+    assert admin_client.get("/api/verify/CT-2027-0001").get_json()["status"] == "REVOKED"
+    assert admin_client.get(f"/api/verify/{new_cid}").get_json()["status"] == "VALID"
+    dl_new = admin_client.get(f"/admin/generate/download/{new_cid}")
+    assert dl_new.status_code == 200
+    assert dl_new.data.startswith(b"%PDF-")
+
+    # 3. Search & filter by team and category
+    team_search = admin_client.get("/admin/api/certificates?q=Team Quantum").get_json()["certificates"]
+    assert len(team_search) == 1
+    assert team_search[0]["certificate_id"] == new_cid
+    cat_search = admin_client.get("/admin/api/certificates?category=Winner").get_json()["certificates"]
+    assert len(cat_search) == 1
+
+    # 4. Add a new participant via Manage Participants
+    add_resp = admin_client.post(
+        "/admin/api/participants",
+        headers={"X-CSRF-Token": api_csrf},
+        json={
+            "participant_name": "Karthik Raj",
+            "participant_email": "karthik@skct.edu.in",
+            "team_name": "Team Nova",
+            "certificate_type": "Participation",
+        },
+    )
+    assert add_resp.status_code == 201
+    karthik_cid = add_resp.get_json()["certificate_id"]
+
+    # 5. CSV bulk import preview + bulk update
+    csv_data = (
+        "Certificate ID,Participant Name,Email Address,Certificate Type,Team\n"
+        f"{new_cid},Aarav Bulk,aarav.bulk@skct.edu.in,Winner,Team Quantum\n"
+        f"{karthik_cid},Karthik Bulk,karthik.bulk@skct.edu.in,Runner-Up,Team Nova\n"
+    ).encode("utf-8")
+    prev_resp = admin_client.post(
+        "/admin/api/participants/bulk-import-preview",
+        headers={"X-CSRF-Token": api_csrf},
+        data={"file": (BytesIO(csv_data), "updates.csv")},
+        content_type="multipart/form-data",
+    )
+    assert prev_resp.status_code == 200
+    prev_json = prev_resp.get_json()
+    assert prev_json["matched_count"] == 2
+
+    bulk_upd = admin_client.post(
+        "/admin/api/participants/bulk-update",
+        headers={"X-CSRF-Token": api_csrf},
+        json={
+            "updates": [
+                {
+                    "certificate_id": u["certificate_id"],
+                    "participant_name": u["new_name"],
+                    "participant_email": u["new_email"],
+                    "certificate_type": u["new_type"],
+                    "team_name": u["team_name"],
+                }
+                for u in prev_json["updates"]
+            ],
+            "reissue_certificate": False,
+        },
+    )
+    assert bulk_upd.status_code == 200
+    assert bulk_upd.get_json()["updated_count"] == 2
+    assert admin_client.get(f"/api/verify/{new_cid}").get_json()["status"] == "VALID"
+    assert admin_client.get(f"/api/verify/{karthik_cid}").get_json()["status"] == "VALID"
+
+    # 6. Delete one certificate -> PDF removed, audit retained, verification INVALID
+    pdf_path = Path(admin_client.app.config["CERTIFICATES_DIR"]) / f"{karthik_cid}.pdf"
+    assert pdf_path.exists()
+    del_one = admin_client.delete(
+        f"/admin/api/certificates/{karthik_cid}",
+        headers={"X-CSRF-Token": api_csrf},
+        json={"reason": "Test single delete"},
+    )
+    assert del_one.status_code == 200
+    assert not pdf_path.exists()
+    assert admin_client.get(f"/api/verify/{karthik_cid}").get_json()["status"] == "INVALID"
+
+    # 7. Bulk delete remaining certificates -> dashboard deleted count reflects all deletions
+    bulk_del = admin_client.post(
+        "/admin/api/certificates/bulk-delete",
+        headers={"X-CSRF-Token": api_csrf},
+        json={"certificate_ids": [new_cid, "CT-2027-0001"], "reason": "Test bulk delete"},
+    )
+    assert bulk_del.status_code == 200
+    assert bulk_del.get_json()["deleted_count"] == 2
+    assert admin_client.get(f"/api/verify/{new_cid}").get_json()["status"] == "INVALID"
+
+    stats = admin_client.get("/admin/api/stats").get_json()["stats"]
+    assert stats["deleted_certificates"] == 3
+    assert stats["certificates_generated"] == 1  # Only CT-2027-0002 remains

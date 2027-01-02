@@ -80,6 +80,20 @@
     <span class="stat-value" id="stat-downloaded">{{ stats.certificates_downloaded }}</span>
     <span class="stat-meta">By participants</span>
   </div>
+
+  <div class="stat-card">
+    <div class="stat-top">
+      <span class="stat-label">Deleted Certificates</span>
+      <svg class="stat-icon" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" aria-hidden="true">
+        <polyline points="3 6 5 6 21 6" />
+        <path d="M19 6l-1 14a2 2 0 0 1-2 2H8a2 2 0 0 1-2-2L5 6" />
+        <path d="M10 11v6" />
+        <path d="M14 11v6" />
+      </svg>
+    </div>
+    <span class="stat-value" id="stat-deleted">{{ stats.deleted_certificates }}</span>
+    <span class="stat-meta">Audit records retained</span>
+  </div>
 </section>
 
 <section class="panel" aria-label="Quick Actions">

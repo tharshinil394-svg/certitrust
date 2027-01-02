@@ -2,7 +2,7 @@
 
 {% block title %}CertiTrust — Manage Certificates{% endblock %}
 {% block page_title %}Manage Certificates{% endblock %}
-{% block page_subtitle %}Search, download, or revoke issued certificates.{% endblock %}
+{% block page_subtitle %}Search, view, edit, download, revoke, reissue, or delete certificates.{% endblock %}
 
 {% block content %}
 <div id="cert-notice" class="notice-banner hidden" role="status"></div>
@@ -31,10 +31,19 @@
     </form>
   </div>
 
+  <div id="cert-bulk-bar" class="bulk-toolbar hidden">
+    <span><strong id="cert-selected-count">0</strong> certificate(s) selected</span>
+    <div class="bulk-toolbar-actions">
+      <button type="button" class="btn btn-danger btn-xs" id="bulk-delete-certs-btn">Delete Selected</button>
+      <button type="button" class="btn btn-outline btn-xs" id="clear-cert-selection-btn">Clear Selection</button>
+    </div>
+  </div>
+
   <div class="table-scroll">
     <table class="records-table">
       <thead>
         <tr>
+          <th style="width:36px;"><input type="checkbox" id="select-all-certs" aria-label="Select all certificates" /></th>
           <th>Certificate ID</th>
           <th>Participant Name</th>
           <th>Email</th>
@@ -48,6 +57,7 @@
         {% if certificates %}
           {% for cert in certificates %}
           <tr>
+            <td><input type="checkbox" class="cert-select-cb" value="{{ cert.certificate_id }}" data-name="{{ cert.participant_name }}" aria-label="Select {{ cert.certificate_id }}" /></td>
             <td class="mono">{{ cert.certificate_id }}</td>
             <td>{{ cert.participant_name }}</td>
             <td>{{ cert.participant_email }}</td>
@@ -60,6 +70,25 @@
             </td>
             <td>
               <div style="display:flex; gap:6px; flex-wrap:wrap;">
+                <button
+                  type="button"
+                  class="btn btn-outline btn-xs view-cert-btn"
+                  data-cert-id="{{ cert.certificate_id }}"
+                >
+                  View
+                </button>
+                <button
+                  type="button"
+                  class="btn btn-outline btn-xs edit-cert-btn"
+                  data-cert-id="{{ cert.certificate_id }}"
+                  data-name="{{ cert.participant_name }}"
+                  data-email="{{ cert.participant_email }}"
+                  data-team="{{ cert.team_name or '' }}"
+                  data-project="{{ cert.project_title or '' }}"
+                  data-category="{{ cert.category }}"
+                >
+                  Edit
+                </button>
                 <a
                   href="{{ url_for('admin_download_certificate', certificate_id=cert.certificate_id) }}"
                   class="btn btn-outline btn-xs"
@@ -81,19 +110,109 @@
                 >
                   Reissue
                 </button>
+                <button
+                  type="button"
+                  class="btn btn-outline btn-xs btn-danger-outline delete-cert-btn"
+                  data-cert-id="{{ cert.certificate_id }}"
+                  data-name="{{ cert.participant_name }}"
+                >
+                  Delete
+                </button>
               </div>
             </td>
           </tr>
           {% endfor %}
         {% else %}
           <tr>
-            <td colspan="7" class="empty-cell">No certificate records found.</td>
+            <td colspan="8" class="empty-cell">No certificate records found.</td>
           </tr>
         {% endif %}
       </tbody>
     </table>
   </div>
 </section>
+
+<!-- View Details Modal -->
+<div id="cert-detail-modal" class="modal-backdrop hidden" role="dialog" aria-modal="true" aria-labelledby="cert-detail-title">
+  <div class="modal-card">
+    <div class="modal-header">
+      <h3 id="cert-detail-title">Certificate Details</h3>
+      <button type="button" class="btn btn-outline btn-xs" id="close-detail-modal">Close</button>
+    </div>
+    <div class="detail-grid" id="cert-detail-body"></div>
+    <div class="modal-actions">
+      <a href="#" id="detail-verify-link" class="btn btn-outline btn-sm" target="_blank" rel="noopener">Open Verification Page</a>
+      <a href="#" id="detail-download-link" class="btn btn-primary btn-sm">Download PDF</a>
+    </div>
+  </div>
+</div>
+
+<!-- Edit Certificate Modal -->
+<div id="cert-edit-modal" class="modal-backdrop hidden" role="dialog" aria-modal="true" aria-labelledby="cert-edit-title">
+  <div class="modal-card">
+    <div class="modal-header">
+      <h3 id="cert-edit-title">Edit Certificate Information</h3>
+      <button type="button" class="btn btn-outline btn-xs" id="close-edit-modal">Cancel</button>
+    </div>
+    <form id="cert-edit-form">
+      <input type="hidden" id="edit-cert-id" />
+      <div class="modal-form-grid">
+        <div class="modal-field">
+          <label for="edit-cert-name">Participant Name</label>
+          <input type="text" id="edit-cert-name" required minlength="2" />
+        </div>
+        <div class="modal-field">
+          <label for="edit-cert-email">Email Address</label>
+          <input type="email" id="edit-cert-email" required />
+        </div>
+        <div class="modal-field">
+          <label for="edit-cert-type">Certificate Type</label>
+          <input type="text" id="edit-cert-type" required />
+        </div>
+        <div class="modal-field">
+          <label for="edit-cert-team">Team Name</label>
+          <input type="text" id="edit-cert-team" />
+        </div>
+        <div class="modal-field modal-field-full">
+          <label for="edit-cert-project">Project Title</label>
+          <input type="text" id="edit-cert-project" />
+        </div>
+        <div class="modal-field modal-field-full">
+          <label class="modal-checkbox-row">
+            <input type="checkbox" id="edit-cert-reissue" checked />
+            <span>
+              <strong>Reissue with a new Certificate ID (Recommended)</strong><br />
+              Invalidates the previous certificate and generates a fresh signed PDF so old signed PDFs are never silently altered.
+            </span>
+          </label>
+        </div>
+      </div>
+      <div class="modal-actions">
+        <button type="button" class="btn btn-outline btn-sm" id="cancel-edit-modal">Cancel</button>
+        <button type="submit" class="btn btn-primary btn-sm" id="save-cert-edit-btn">Save Changes</button>
+      </div>
+    </form>
+  </div>
+</div>
+
+<!-- Delete Confirmation Modal -->
+<div id="cert-delete-modal" class="modal-backdrop hidden" role="dialog" aria-modal="true" aria-labelledby="cert-delete-title">
+  <div class="modal-card">
+    <div class="modal-header">
+      <h3 id="cert-delete-title">Confirm Certificate Deletion</h3>
+      <button type="button" class="btn btn-outline btn-xs" id="close-delete-modal">Cancel</button>
+    </div>
+    <p id="cert-delete-message" style="margin:0 0 12px; color:#334155; font-size:0.95rem;"></p>
+    <div class="modal-field">
+      <label for="delete-cert-reason">Audit Reason</label>
+      <input type="text" id="delete-cert-reason" value="Deleted by administrator" />
+    </div>
+    <div class="modal-actions">
+      <button type="button" class="btn btn-outline btn-sm" id="cancel-delete-modal">Cancel</button>
+      <button type="button" class="btn btn-danger btn-sm" id="confirm-delete-cert-btn">Delete Permanently</button>
+    </div>
+  </div>
+</div>
 {% endblock %}
 
 {% block extra_js %}
